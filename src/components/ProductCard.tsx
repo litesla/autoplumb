@@ -18,11 +18,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
   const [currentImg, setCurrentImg] = useState(initialImage);
   const [hasFailed, setHasFailed] = useState(false);
   const [isAdded, setIsAdded] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
 
   // Sync state if product changes
   React.useEffect(() => {
     setCurrentImg(getSanitizedProductImage(product));
     setHasFailed(false);
+    setImgLoaded(false);
   }, [product.id, product.image, product.image_url]);
 
   const handleCardClick = (e: React.MouseEvent) => {
@@ -43,10 +45,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
   };
 
   const handleImageError = () => {
+    const nameLower = (product.name || '').toLowerCase();
+    const isWasher = nameLower.includes('шайб') || nameLower.includes('гравер') || nameLower.includes('гровер');
+    const localSafe = isWasher 
+      ? '/images/washers_clean.jpg' 
+      : (product.type === 'plumbing' ? '/images/plumbing_valve_clean.jpg' : '/images/auto_bolts_clean.jpg');
+
     if (!hasFailed) {
       setHasFailed(true);
       const fallback = getCuratedFallback(product.name, product.type, product.category, product.id);
-      setCurrentImg(fallback);
+      if (fallback && fallback !== currentImg) {
+        setCurrentImg(fallback);
+      } else {
+        setCurrentImg(localSafe);
+      }
+    } else {
+      if (currentImg !== localSafe) {
+        setCurrentImg(localSafe);
+      }
     }
   };
 
@@ -55,7 +71,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
   return (
     <div 
       onClick={handleCardClick}
-      className="group bg-white dark:bg-zinc-900 rounded-xl border border-slate-200/80 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-md transition-all duration-200 h-full flex flex-col cursor-pointer overflow-hidden relative"
+      className="group bg-white dark:bg-zinc-900 rounded-xl border border-slate-200/80 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-lg hover:-translate-y-1 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] h-full flex flex-col cursor-pointer overflow-hidden relative"
     >
       {/* Product Image Container */}
       <div className="aspect-square bg-slate-50 dark:bg-zinc-800/50 relative overflow-hidden flex items-center justify-center p-3 border-b border-slate-100 dark:border-zinc-800/60">
@@ -63,9 +79,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
           <img
             src={currentImg}
             alt={product.name}
-            className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+            className={`w-full h-full object-contain transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 ${
+              imgLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
+            }`}
             loading="lazy"
             referrerPolicy="no-referrer"
+            onLoad={() => setImgLoaded(true)}
             onError={handleImageError}
           />
         ) : (

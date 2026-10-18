@@ -12,6 +12,7 @@ import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
 import { supabase } from '../lib/supabaseClient';
 import { getColumnMapping, ColumnMapping } from '../services/geminiService';
+import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
 
 export function cleanProductNameAndType(name: string, defaultType: string = 'auto') {
   let cleanName = name.trim();
@@ -343,6 +344,41 @@ export const AdminPage: React.FC = () => {
   const [isRealtimeEnabled, setIsRealtimeEnabled] = useState(true);
   const [isFixingPlumbing, setIsFixingPlumbing] = useState(false);
   const [isFixingTractor, setIsFixingTractor] = useState(false);
+  const [isAutoFillingPhotos, setIsAutoFillingPhotos] = useState(false);
+
+  const handleAutoFillAllPhotos = async () => {
+    setIsAutoFillingPhotos(true);
+    try {
+      const targetItems = products.filter(p => {
+        const raw = (p.image || (p as any).image_url || '').trim();
+        return !raw || raw.includes('placeholder') || raw.includes('picsum');
+      });
+
+      if (targetItems.length === 0) {
+        alert('Усі ' + products.length + ' товарів у каталозі вже мають призначені якісні фотографії!');
+        setIsAutoFillingPhotos(false);
+        return;
+      }
+
+      let successCount = 0;
+      for (const p of targetItems) {
+        const clean = getCuratedFallback(p.name, p.type, p.category, p.id);
+        const { error } = await supabase
+          .from('products')
+          .update({ image: clean, image_url: clean })
+          .eq('id', p.id);
+        if (!error) successCount++;
+      }
+
+      alert(`Успішно додано точні фото деталі для ${successCount} товарів!`);
+      await refreshAllData();
+    } catch (err: any) {
+      console.error('Auto-fill photos error:', err);
+      alert('Помилка: ' + err.message);
+    } finally {
+      setIsAutoFillingPhotos(false);
+    }
+  };
 
   const handleFixPlumbingPrefixes = async () => {
     setIsFixingPlumbing(true);
@@ -628,11 +664,15 @@ export const AdminPage: React.FC = () => {
       if (resCount.count !== null) setTotalProductsCount(resCount.count);
       
       if (resProducts.data) {
-        setProducts(resProducts.data.map(item => ({ 
-          ...item, 
-          image: item.image_url || item.image || '',
-          type: item.type || 'auto' 
-        })) as Product[]);
+        setProducts(resProducts.data.map(item => {
+          const rawImg = item.image_url || item.image || '';
+          const cleanImg = getSanitizedProductImage({ ...item, image: rawImg });
+          return { 
+            ...item, 
+            image: cleanImg,
+            type: item.type || 'auto' 
+          };
+        }) as Product[]);
       }
 
       if (resOrders.data) {
@@ -1385,12 +1425,17 @@ export const AdminPage: React.FC = () => {
             // Apply special prefix stripping and dynamic section movement
             const { cleanName, finalType: resolvedType } = cleanProductNameAndType(name, finalType);
 
+            const targetCategory = categoryValue?.toString().trim() || (resolvedType === 'plumbing' && currentCategory === 'Загальне' ? 'Сантехніка' : currentCategory);
+            const rawImg = imageValue?.toString()?.trim() || '';
+            const initialImg = rawImg || getCuratedFallback(cleanName, resolvedType, targetCategory);
+
             productsToImport.push({
               name: cleanName,
               price: cleanPrice,
-              category: categoryValue?.toString().trim() || (resolvedType === 'plumbing' && currentCategory === 'Загальне' ? 'Сантехніка' : currentCategory),
+              category: targetCategory,
               description: descriptionValue?.toString() || (articleValue ? `Артикул: ${articleValue}` : ''),
-              image_url: imageValue?.toString() || '',
+              image: initialImg,
+              image_url: initialImg,
               stock: Number(stockValue) || 1,
               type: resolvedType,
               brand: brandValue?.toString() || '',
@@ -2821,7 +2866,11 @@ export const AdminPage: React.FC = () => {
                     <div key={p.id} className="flex items-center justify-between p-3 sm:p-4 bg-red-50 rounded-2xl gap-2">
                       <div className="flex items-center space-x-3 min-w-0">
                         <div className="w-10 h-10 bg-white rounded-lg overflow-hidden border border-red-100 flex-shrink-0">
-                          <img src={getFirstImage(p.image) || `https://picsum.photos/seed/${p.id}/100/100`} className="w-full h-full object-cover" />
+                          <img 
+                            src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                            className="w-full h-full object-cover" 
+                            onError={(e) => { (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id); }}
+                          />
                         </div>
                         <span className="font-bold text-gray-900 text-sm truncate">{p.name}</span>
                        </div>
@@ -2934,6 +2983,46 @@ export const AdminPage: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {/* Missing photos auto-fill banner */}
+              {products.some(p => {
+                const raw = (p.image || (p as any).image_url || '').trim();
+                return !raw || raw.includes('placeholder') || raw.includes('picsum');
+              }) && (
+                <div className="bg-emerald-50/90 border border-emerald-200/80 p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-slide-in shadow-xs">
+                  <div className="flex items-start gap-3">
+                    <Sparkles className="text-emerald-600 shrink-0 mt-0.5" size={18} />
+                    <div className="space-y-1">
+                      <h4 className="text-xs font-black text-emerald-950 uppercase tracking-wider">
+                        Знайдено товари без фотографій ({products.filter(p => {
+                          const raw = (p.image || (p as any).image_url || '').trim();
+                          return !raw || raw.includes('placeholder') || raw.includes('picsum');
+                        }).length} шт)
+                      </h4>
+                      <p className="text-[11px] text-emerald-800 font-medium">
+                        Товари без фотографій можна миттєво забезпечити якісними студійними фото деталі точно по назві (шайби, болти, фільтри тощо).
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    onClick={handleAutoFillAllPhotos}
+                    disabled={isAutoFillingPhotos}
+                    className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white rounded-xl px-4 py-2.5 text-xs font-black shadow-md shadow-emerald-600/20 active:scale-95 transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                  >
+                    {isAutoFillingPhotos ? (
+                      <>
+                        <RotateCw className="animate-spin text-white" size={14} />
+                        <span>Призначення фото...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Wand2 size={14} className="text-emerald-100" />
+                        <span>Заповнити всі фото в 1 клік</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
 
               {/* Plumbing prefix fix alert banner */}
               {products.some(p => p.name.trim().toLowerCase().startsWith('сантехніка') && p.name.trim().length > 10) && (
@@ -3215,7 +3304,11 @@ export const AdminPage: React.FC = () => {
                                 className="flex items-center space-x-2 bg-white hover:bg-blue-50 border border-blue-200 hover:border-blue-400 p-2 rounded-xl transition-all shadow-sm max-w-[260px] text-left"
                               >
                                 <div className="w-6 h-6 rounded bg-gray-50 overflow-hidden flex-shrink-0">
-                                  <img src={getFirstImage(p.image) || `https://picsum.photos/seed/${p.id}/50/50`} className="w-full h-full object-cover" />
+                                  <img 
+                                    src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                                    className="w-full h-full object-cover" 
+                                    onError={(e) => { (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id); }}
+                                  />
                                 </div>
                                 <div className="min-w-0 flex-1">
                                   <div className="font-bold text-[10px] text-gray-800 truncate leading-tight">{p.name}</div>
@@ -3260,7 +3353,11 @@ export const AdminPage: React.FC = () => {
                                   className="flex items-center space-x-2 bg-white hover:bg-blue-50 border border-gray-100 hover:border-blue-300 p-2 rounded-xl transition-all text-left shadow-sm min-w-0"
                                 >
                                   <div className="w-7 h-7 rounded bg-gray-50 overflow-hidden flex-shrink-0">
-                                    <img src={getFirstImage(p.image) || `https://picsum.photos/seed/${p.id}/50/50`} className="w-full h-full object-cover" />
+                                    <img 
+                                      src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                                      className="w-full h-full object-cover" 
+                                      onError={(e) => { (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id); }}
+                                    />
                                   </div>
                                   <div className="min-w-0 flex-1">
                                     <div className="font-bold text-[10px] text-gray-800 truncate leading-none">{p.name}</div>
@@ -3475,9 +3572,12 @@ export const AdminPage: React.FC = () => {
                           title="Швидка зміна фото"
                         >
                           <img 
-                            src={getFirstImage(p.image) || `https://picsum.photos/seed/${p.id}/100/100`} 
+                            src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
                             className="w-full h-full object-cover" 
                             referrerPolicy="no-referrer"
+                            onError={(e) => {
+                              (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id);
+                            }}
                           />
                           <div className="absolute inset-0 bg-black/25 opacity-0 active:opacity-100 group-hover:opacity-100 flex items-center justify-center transition-opacity">
                             <Camera size={14} className="text-white drop-shadow" />
@@ -3593,7 +3693,14 @@ export const AdminPage: React.FC = () => {
                               className="relative w-10 h-10 bg-gray-100 rounded-lg overflow-hidden border border-gray-100 shadow-sm shrink-0 cursor-pointer group"
                               title="Швидка зміна фото"
                             >
-                              <img src={getFirstImage(p.image) || `https://picsum.photos/seed/${p.id}/100/100`} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+                              <img 
+                                src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                                className="w-full h-full object-cover" 
+                                referrerPolicy="no-referrer" 
+                                onError={(e) => {
+                                  (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id);
+                                }}
+                              />
                               <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
                                 <Camera size={14} className="text-white drop-shadow" />
                               </div>

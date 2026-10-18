@@ -20,9 +20,10 @@ const QUICK_PRESETS: Record<string, { label: string; url: string }[]> = {
     { label: 'Гальмівні колодки', url: '/images/disc_brake_pads_clean.jpg' },
     { label: 'Гальмівні накладки', url: '/images/brake_linings_clean.jpg' },
     { label: 'Гальмівні колодки барабанні', url: '/images/brake_shoes_clean.jpg' },
-    { label: 'Супорт гальмівний', url: '/images/brake_caliper_clean.jpg' },
+    { label: 'Шайби та гровери', url: '/images/washers_clean.jpg' },
+    { label: 'Болти та кріплення', url: '/images/auto_bolts_clean.jpg' },
     { label: 'Олива моторна 5W-40', url: 'https://images.unsplash.com/photo-1615906655593-ad0386982a0f?auto=format&fit=crop&q=80&w=600' },
-    { label: 'Фільтр масляний', url: 'https://images.unsplash.com/photo-1486262715619-67b85e0b08d3?auto=format&fit=crop&q=80&w=600' },
+    { label: 'Фільтр масляний', url: '/images/oil_filter_clean.jpg' },
   ],
   plumbing: [
     { label: 'Змішувач кухні гнучкий', url: '/images/plumbing_faucet_clean.jpg' },
@@ -139,7 +140,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({ product, onClo
       
       const { error } = await supabase
         .from('products')
-        .update({ image: cleanValue })
+        .update({ image: cleanValue, image_url: cleanValue })
         .eq('id', product.id);
 
       if (error) {

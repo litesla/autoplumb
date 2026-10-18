@@ -196,7 +196,7 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
   // Handbrake & Control Cables (Трос ручника, трос зчеплення, трос газу, трос спідометра, трос капота, трос пічки)
   cables: [
     'https://www.at-euro.com.ua/image/cache/catalog/product-at-images/1601085-06-1-1200x960.jpg',
-    'https://media.oximo.lviv.ua/blog_posts/vse-pro-zadni-schitki-skloochisnika-seriya-wra-1.webp',
+    '/images/drive_belt_clean.jpg',
   ],
 
   // Filters - Oil Filter (Фільтр масляний)
@@ -241,7 +241,8 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
 
   // Wiper Blades & Arms (Щітки склоочисника, двірники, повідець)
   wipers: [
-    'https://media.oximo.lviv.ua/blog_posts/vse-pro-zadni-schitki-skloochisnika-seriya-wra-1.webp',
+    'https://content2.rozetka.com.ua/goods/images/big/651507906.jpg',
+    '/images/drive_belt_clean.jpg',
   ],
 
   // Mirrors (Дзеркало бічне, дзеркало заднього виду)
@@ -423,18 +424,17 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
   // Fasteners: Bolts (Болти кріплення, болти генератора, болти колісні, болти супорта, болти головки)
   fasteners_bolts: [
     '/images/auto_bolts_clean.jpg',
-    'https://shop.eurobolt.com.ua/image/cache/catalog/api/image/catalog/00000000001/00000000059/00000000059_1-600x600.jpg',
-    'https://content.rozetka.com.ua/goods/images/big/562981471.jpg',
-    'https://images.unsplash.com/photo-1586864387967-d02ef85d93e8?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1616401784845-180882ba9ba8?auto=format&fit=crop&q=80&w=800',
+  ],
+
+  // Washers (Шайби плоскі, збільшені, пружинні, гровери)
+  fasteners_washers: [
+    '/images/washers_clean.jpg',
   ],
 
   // Fasteners: Nuts, Washers, Pins, Clamps (Гайки, шайби, шпильки, хомути, саморізи, клеми)
   fasteners_hardware: [
+    '/images/washers_clean.jpg',
     '/images/auto_bolts_clean.jpg',
-    'https://images.unsplash.com/photo-1586864387967-d02ef85d93e8?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1616401784845-180882ba9ba8?auto=format&fit=crop&q=80&w=800',
-    'https://shop.eurobolt.com.ua/image/cache/catalog/api/image/catalog/00000000001/00000000059/00000000059_1-600x600.jpg',
   ],
 
   // Lighting: Headlight Bulbs & LED (Лампи автомобільні, галогенки, світлодіоди)
@@ -778,7 +778,10 @@ export function getCuratedFallback(
   if (text.includes('болт')) {
     return pick(ACCURATE_PART_PHOTOS.fasteners_bolts);
   }
-  if (text.includes('гайк') || text.includes('шайб') || text.includes('шпильк') || text.includes('хомут') || text.includes('саморіз') || text.includes('гвинт') || text.includes('метиз') || text.includes('стопорне кільце')) {
+  if (text.includes('шайб') || text.includes('гравер') || text.includes('гровер') || text.includes('шайба')) {
+    return pick(ACCURATE_PART_PHOTOS.fasteners_washers);
+  }
+  if (text.includes('гайк') || text.includes('шпильк') || text.includes('хомут') || text.includes('саморіз') || text.includes('гвинт') || text.includes('метиз') || text.includes('стопорне кільце')) {
     return pick(ACCURATE_PART_PHOTOS.fasteners_hardware);
   }
 

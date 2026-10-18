@@ -9,6 +9,7 @@ import { useAuth } from '../context/AuthContext';
 import { useWishlist } from '../context/WishlistContext';
 import { auth } from '../lib/firebase';
 import { signOut } from 'firebase/auth';
+import { getCuratedFallback } from '../services/productImageService';
 
 interface UserProfile {
   fullName: string;
@@ -24,7 +25,7 @@ const getFirstProductImage = (imgStr?: string) => {
 };
 
 export const ProfilePage: React.FC = () => {
-  const { user, loading: authLoading, isAdmin } = useAuth();
+  const { user, loading: authLoading, isAdmin, logout } = useAuth();
   const { wishlist } = useWishlist();
   const navigate = useNavigate();
   
@@ -50,38 +51,71 @@ export const ProfilePage: React.FC = () => {
   useEffect(() => {
     if (user) {
       const fetchOrders = async () => {
-        const { data, error } = await supabase
-          .from('orders')
-          .select('*')
-          .eq('user_id', user.uid)
-          .order('created_at', { ascending: false });
-        
-        if (data) {
-          setOrders(data.map(o => ({
-            ...o,
-            items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items
-          })) as Order[]);
+        let fetchedOrders: Order[] = [];
+        try {
+          const { data } = await supabase
+            .from('orders')
+            .select('*')
+            .eq('user_id', user.uid)
+            .order('created_at', { ascending: false });
+          
+          if (data && data.length > 0) {
+            fetchedOrders = data.map(o => ({
+              ...o,
+              items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items
+            })) as Order[];
+          }
+        } catch (e) {
+          console.warn('Orders query note:', e);
         }
+
+        // Also check localStorage local_user_orders
+        try {
+          const local = JSON.parse(localStorage.getItem('local_user_orders') || '[]');
+          if (Array.isArray(local) && local.length > 0) {
+            const existingIds = new Set(fetchedOrders.map(o => String(o.id)));
+            local.forEach((lo: any) => {
+              if (!existingIds.has(String(lo.id))) {
+                fetchedOrders.push({
+                  ...lo,
+                  items: typeof lo.items === 'string' ? JSON.parse(lo.items) : lo.items
+                });
+              }
+            });
+          }
+        } catch {}
+
+        setOrders(fetchedOrders);
         setLoading(false);
       };
 
       fetchOrders();
 
       const fetchProfile = async () => {
-        const { data, error } = await supabase
-          .from('user_profiles')
-          .select('*')
-          .eq('id', user.uid)
-          .single();
-        
-        if (data) {
-          setProfile({
-            fullName: data.full_name || '',
-            phone: data.phone || '',
-            address: data.address || '',
-            savedAddresses: data.saved_addresses || []
-          });
-        }
+        try {
+          const { data } = await supabase
+            .from('user_profiles')
+            .select('*')
+            .eq('id', user.uid)
+            .single();
+          
+          if (data) {
+            setProfile({
+              fullName: data.full_name || user.displayName || '',
+              phone: data.phone || user.phoneNumber || '',
+              address: data.address || '',
+              savedAddresses: data.saved_addresses || []
+            });
+            return;
+          }
+        } catch {}
+
+        setProfile({
+          fullName: user.displayName || user.email?.split('@')[0] || 'Покупець',
+          phone: user.phoneNumber || '',
+          address: '',
+          savedAddresses: []
+        });
       };
 
       fetchProfile();
@@ -146,7 +180,7 @@ export const ProfilePage: React.FC = () => {
 
   const handleLogout = async () => {
     try {
-      await signOut(auth);
+      await logout();
       navigate('/');
     } catch (err) {
       console.error('Logout error:', err);
@@ -346,10 +380,10 @@ export const ProfilePage: React.FC = () => {
                               <div key={idx} className="flex items-center space-x-4 p-4 bg-gray-50/50 dark:bg-gray-900/30 rounded-2xl border border-gray-100/50 dark:border-gray-700/50">
                                 <div className="w-16 h-16 bg-white dark:bg-gray-800 rounded-xl overflow-hidden shadow-sm flex-shrink-0">
                                   <img 
-                                    src={getFirstProductImage(item.image) || `https://picsum.photos/seed/${item.id}/100/100`} 
+                                    src={getFirstProductImage(item.image) || getCuratedFallback(item.name || '', 'auto', '', item.id)} 
                                     className="w-full h-full object-cover" 
                                     onError={(e) => {
-                                      (e.target as HTMLImageElement).src = 'https://via.placeholder.com/100?text=AutoPlumb';
+                                      (e.target as HTMLImageElement).src = getCuratedFallback(item.name || '', 'auto', '', item.id);
                                     }}
                                   />
                                 </div>
@@ -410,7 +444,13 @@ export const ProfilePage: React.FC = () => {
                           className="bg-white dark:bg-gray-800 p-6 rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm flex items-center space-x-6 hover:shadow-md transition-all group"
                         >
                           <div className="w-28 h-28 rounded-2xl overflow-hidden border border-gray-100 dark:border-gray-700 flex-shrink-0 shadow-sm transition-transform group-hover:scale-105">
-                            <img src={getFirstProductImage(product.image) || `https://picsum.photos/seed/${product.id}/200/200`} className="w-full h-full object-cover" />
+                            <img 
+                              src={getFirstProductImage(product.image) || getCuratedFallback(product.name, product.type, product.category, product.id)} 
+                              className="w-full h-full object-cover" 
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).src = getCuratedFallback(product.name, product.type, product.category, product.id);
+                              }}
+                            />
                           </div>
                           <div className="flex-1 min-w-0">
                             <div className="mb-2">

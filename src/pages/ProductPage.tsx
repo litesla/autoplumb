@@ -97,6 +97,10 @@ const ProductPage: React.FC = () => {
     const fallback = getCuratedFallback(product?.name || '', product?.type || 'auto', product?.category || '', product?.id || '');
     if (e.currentTarget.src !== fallback) {
       e.currentTarget.src = fallback;
+    } else {
+      const nameLower = (product?.name || '').toLowerCase();
+      const isWasher = nameLower.includes('шайб') || nameLower.includes('гравер') || nameLower.includes('гровер');
+      e.currentTarget.src = isWasher ? '/images/washers_clean.jpg' : (product?.type === 'plumbing' ? '/images/plumbing_valve_clean.jpg' : '/images/auto_bolts_clean.jpg');
     }
   };
 

@@ -4,13 +4,15 @@ import { useNavigate, Link } from 'react-router-dom';
 import { Truck, CreditCard, Phone, MapPin, User, Check, ArrowLeft, ShieldCheck, AlertCircle } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 import { auth } from '../lib/firebase';
+import { useAuth } from '../context/AuthContext';
 
 export const CheckoutPage: React.FC = () => {
   const { items, total, clearCart } = useCart();
+  const { user } = useAuth();
   const navigate = useNavigate();
   const [formData, setFormData] = useState({
-    fullName: '',
-    phone: '',
+    fullName: user?.displayName || '',
+    phone: user?.phoneNumber || '',
     deliveryMethod: 'nova_poshta',
     city: '',
     address: '',
@@ -57,7 +59,7 @@ export const CheckoutPage: React.FC = () => {
       customer_name: formData.fullName.trim() || 'Клієнт',
       delivery_address: fullDeliveryInfo,
       status: 'pending',
-      user_id: auth.currentUser?.uid || null
+      user_id: user?.uid || auth.currentUser?.uid || null
     };
 
     let confirmedId: string | number = generatedOrderId;
@@ -74,7 +76,7 @@ export const CheckoutPage: React.FC = () => {
           phone: formData.phone.trim(),
           delivery_address: fullDeliveryInfo,
           status: 'pending',
-          user_id: auth.currentUser?.uid || null
+          user_id: user?.uid || auth.currentUser?.uid || null
         };
         const retryResult = await supabase.from('orders').insert(fallbackPayload).select().single();
         data = retryResult.data;

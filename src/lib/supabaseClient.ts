@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { TOP_RECOMMENDED_PRODUCTS, SPECIAL_RECOMMENDED_PRODUCTS } from '../data/recommendedProducts';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
+import { getCuratedFallback } from '../services/productImageService';
 
 // Fallback in-memory and localStorage backed data store
 const STORAGE_PREFIX = 'autoplumb_db_';
@@ -33,14 +34,18 @@ function setStorage<T>(key: string, val: T): void {
 }
 
 // Initial mock tables
-const initialProducts = [...TOP_RECOMMENDED_PRODUCTS, ...SPECIAL_RECOMMENDED_PRODUCTS].map((p, idx) => ({
-  ...p,
-  id: p.id || `prod-${idx + 1}`,
-  image_url: p.image || '',
-  created_at: new Date(Date.now() - idx * 3600000).toISOString(),
-  specs: (p as any).specs || {},
-  type: p.type || 'auto'
-}));
+const initialProducts = [...TOP_RECOMMENDED_PRODUCTS, ...SPECIAL_RECOMMENDED_PRODUCTS].map((p, idx) => {
+  const resolvedImg = p.image || getCuratedFallback(p.name, p.type || 'auto', p.category, p.id || `prod-${idx + 1}`);
+  return {
+    ...p,
+    id: p.id || `prod-${idx + 1}`,
+    image: resolvedImg,
+    image_url: resolvedImg,
+    created_at: new Date(Date.now() - idx * 3600000).toISOString(),
+    specs: (p as any).specs || {},
+    type: p.type || 'auto'
+  };
+});
 
 const initialContent = [
   {
@@ -147,11 +152,17 @@ function executeQuery(table: string, url: URL, method: string, bodyJson?: any, h
   // 2. POST (Insert)
   if (method === 'POST') {
     const newItems = Array.isArray(bodyJson) ? bodyJson : [bodyJson || {}];
-    const inserted = newItems.map((it, idx) => ({
-      id: it.id || `item_${Date.now()}_${idx}`,
-      created_at: it.created_at || new Date().toISOString(),
-      ...it
-    }));
+    const inserted = newItems.map((it, idx) => {
+      const id = it.id || `item_${Date.now()}_${idx}`;
+      const itemToInsert = { ...it, id, created_at: it.created_at || new Date().toISOString() };
+      if (table === 'products') {
+        const rawImg = itemToInsert.image_url || itemToInsert.image || '';
+        const resolvedImg = rawImg || getCuratedFallback(itemToInsert.name || '', itemToInsert.type || 'auto', itemToInsert.category || '', id);
+        itemToInsert.image = resolvedImg;
+        itemToInsert.image_url = resolvedImg;
+      }
+      return itemToInsert;
+    });
     items.unshift(...inserted);
     saveTableData(table, items);
     return { data: isSingle ? inserted[0] : inserted, status: 201, totalCount: inserted.length, start: 0, end: inserted.length, isSingle };
@@ -175,7 +186,12 @@ function executeQuery(table: string, url: URL, method: string, bodyJson?: any, h
       const match = filterCols.length === 0 || filterCols.every(f => matchesCondition(it, f.col, f.op, f.rawVal));
       if (match) {
         updatedCount++;
-        return { ...it, ...updates, updated_at: new Date().toISOString() };
+        const updated = { ...it, ...updates, updated_at: new Date().toISOString() };
+        if (table === 'products') {
+          if (updates.image && !updates.image_url) updated.image_url = updates.image;
+          if (updates.image_url && !updates.image) updated.image = updates.image_url;
+        }
+        return updated;
       }
       return it;
     });

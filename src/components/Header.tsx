@@ -24,7 +24,7 @@ export const Header = forwardRef<{ openSearch: () => void; openMobileMenu: () =>
   const { mode, setMode, searchQuery, setSearchQuery, selectedCategory, setSelectedCategory } = useShop();
   const { items, total } = useCart();
   const { wishlist } = useWishlist();
-  const { user, isAdmin } = useAuth();
+  const { user, isAdmin, logout } = useAuth();
   const [activeDropdown, setActiveDropdown] = useState<string | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
@@ -185,7 +185,7 @@ export const Header = forwardRef<{ openSearch: () => void; openMobileMenu: () =>
   }, []);
 
   const handleLogout = async () => {
-    await signOut(auth);
+    await logout();
     setActiveDropdown(null);
   };
 
