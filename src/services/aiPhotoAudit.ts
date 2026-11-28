@@ -131,12 +131,11 @@ export function auditProductPhoto(
     };
   }
 
-  // 3. Duplicate Image Check
+  // 3. Duplicate Image Check (flag external / supplier duplicate photos shared across multiple products)
   const freq = urlFrequencyMap.get(currentImageUrl) || 1;
   const isCleanLocal = currentImageUrl.startsWith('/images/');
 
-  // If a verified clean local image is used, small repetition across catalog is normal and acceptable
-  if (freq > (isCleanLocal ? 15 : 2)) {
+  if (!isCleanLocal && freq > 2) {
     return {
       id: product.id,
       name: product.name,
@@ -150,7 +149,7 @@ export function auditProductPhoto(
         type: 'duplicate',
         severity: freq > 8 ? 'high' : 'medium',
         label: `Повторюване фото (у ${freq} товарів)`,
-        description: `Одне й те саме фото повторюється у ${freq} різних товарів каталогу.`,
+        description: `Одне й те саме зовнішнє фото повторюється у ${freq} різних товарів каталогу.`,
         detail: 'Покупці бачать однакове зображення для різних деталей.',
       },
       suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id),

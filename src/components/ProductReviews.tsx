@@ -220,7 +220,11 @@ export const ProductReviews: React.FC<{ productId: string }> = ({ productId }) =
                       <div>
                         <div className="font-black text-gray-900 dark:text-white">{review.userName}</div>
                         <div className="text-xs font-bold text-gray-400 dark:text-gray-500">
-                          {review.createdAt?.toDate().toLocaleDateString('uk-UA')}
+                          {typeof review.createdAt?.toDate === 'function'
+                            ? review.createdAt.toDate().toLocaleDateString('uk-UA')
+                            : review.createdAt
+                            ? new Date(review.createdAt).toLocaleDateString('uk-UA')
+                            : ''}
                         </div>
                       </div>
                     </div>

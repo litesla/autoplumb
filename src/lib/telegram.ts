@@ -16,7 +16,37 @@ export const isRunningInTelegram = (): boolean => {
 
 export const getTelegramUser = (): TelegramUser | null => {
   const tg = getTelegramWebApp();
-  return tg?.initDataUnsafe?.user || null;
+  if (tg?.initDataUnsafe?.user) {
+    return tg.initDataUnsafe.user;
+  }
+
+  // Check URLSearchParams in tg.initData
+  if (tg?.initData) {
+    try {
+      const params = new URLSearchParams(tg.initData);
+      const userStr = params.get('user');
+      if (userStr) {
+        return JSON.parse(userStr);
+      }
+    } catch {}
+  }
+
+  // Check window.location.hash for tgWebAppData
+  if (typeof window !== 'undefined' && window.location.hash) {
+    try {
+      const hashParams = new URLSearchParams(window.location.hash.substring(1));
+      const tgWebAppData = hashParams.get('tgWebAppData');
+      if (tgWebAppData) {
+        const subParams = new URLSearchParams(tgWebAppData);
+        const userStr = subParams.get('user');
+        if (userStr) {
+          return JSON.parse(userStr);
+        }
+      }
+    } catch {}
+  }
+
+  return null;
 };
 
 /**

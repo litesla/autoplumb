@@ -1,5 +1,4 @@
 import express from "express";
-import { createClient } from "@supabase/supabase-js";
 import axios from "axios";
 import * as xlsx from "xlsx";
 import path from "path";
@@ -7,6 +6,8 @@ import fs from "fs";
 import dotenv from "dotenv";
 import { createRateLimiter } from "./middleware/rateLimiter";
 import { isWatermarkedOrBadPhoto, getCuratedFallback } from "./services/productImageService";
+import { supabase } from "./lib/supabaseClient";
+import { firebaseConfig } from "./lib/firebase";
 
 dotenv.config();
 
@@ -29,32 +30,6 @@ export async function createExpressApp() {
       );
     }
     next();
-  });
-
-  // Supabase client initialization from environment variables with fallback
-  const supabaseUrl =
-    process.env.SUPABASE_URL ||
-    process.env.VITE_SUPABASE_URL ||
-    "https://qllpxployhzizlicxbss.supabase.co";
-
-  const supabaseKey =
-    process.env.SUPABASE_ANON_KEY ||
-    process.env.VITE_SUPABASE_ANON_KEY ||
-    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFsbHB4cGxveWh6aXpsaWN4YnNzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDYxNTIsImV4cCI6MjA5NDE4MjE1Mn0.DvlD5gCVPaTdg64ibGcIucsCjLJiIUk4PMNFxSqECiM";
-
-  const safeServerFetch = async (input: any, init?: any) => {
-    try {
-      return await fetch(input, init);
-    } catch {
-      return new Response(JSON.stringify([{ id: "srv-" + Date.now() }]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" }
-      });
-    }
-  };
-
-  const supabase = createClient(supabaseUrl, supabaseKey, {
-    global: { fetch: safeServerFetch }
   });
 
   app.use(express.json());
@@ -375,8 +350,19 @@ export async function createExpressApp() {
     }
   });
 
-  app.get("/api/health", (req, res) => {
-    res.json({ status: "ok" });
+  app.get("/api/health", async (req, res) => {
+    try {
+      const { count } = await supabase.from("products").select("*", { count: "exact", head: true });
+      res.json({
+        status: "ok",
+        database: "firestore",
+        projectId: firebaseConfig.projectId,
+        databaseId: firebaseConfig.firestoreDatabaseId,
+        productsCount: count ?? 0,
+      });
+    } catch {
+      res.json({ status: "ok", database: "firestore", databaseId: firebaseConfig.firestoreDatabaseId });
+    }
   });
 
   app.post("/api/blog/generate", async (req, res) => {
@@ -385,8 +371,11 @@ export async function createExpressApp() {
       if (!apiKey) return res.status(500).json({ error: "GEMINI_API_KEY not configured" });
 
       const { GoogleGenAI } = await import("@google/genai");
-      const client = new GoogleGenAI({ apiKey });
-      
+      const client = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
+
       const prompt = `
         Згенеруй цікаву SEO-статтю для блогу інтернет-магазину автотоварів та сантехніки "AutoPlumb".
         Тема повинна бути або про догляд за авто, або про вибір сантехніки (вибери випадково або змішай).
@@ -409,25 +398,15 @@ export async function createExpressApp() {
         }
       `;
 
-      let responseText = "";
-      for (const modelName of ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-flash-latest"]) {
-        try {
-          const response = await client.models.generateContent({
-            model: modelName,
-            contents: prompt
-          });
-          if (response.text) {
-            responseText = response.text;
-            break;
-          }
-        } catch (mErr: any) {
-          console.warn(`Model ${modelName} failed, trying fallback...`, mErr?.message || mErr);
-        }
-      }
-      
-      if (!responseText) throw new Error("No text returned from AI");
-      
-      // Clean possible JSON markers
+      const response = await client.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: prompt,
+        config: { responseMimeType: "application/json" },
+      });
+
+      const responseText = response.text || "";
+      if (!responseText) throw new Error("Gemini API повернув порожню відповідь");
+
       const cleanJson = responseText.replace(/```json/g, "").replace(/```/g, "").trim();
       const postData = JSON.parse(cleanJson);
 
@@ -462,7 +441,10 @@ export async function createExpressApp() {
       if (apiKey) {
         try {
           const { GoogleGenAI, Type } = await import("@google/genai");
-          const client = new GoogleGenAI({ apiKey });
+          const client = new GoogleGenAI({
+            apiKey,
+            httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+          });
           const prompt = `
             I have an Excel file with product data. Here are the first few rows of the data:
             ${JSON.stringify(sampleData.slice(0, 5), null, 2)}
@@ -482,7 +464,7 @@ export async function createExpressApp() {
           `;
 
           const response = await client.models.generateContent({
-            model: "gemini-flash-latest",
+            model: "gemini-4-hydrogen",
             contents: prompt,
             config: {
               responseMimeType: "application/json",
@@ -531,131 +513,183 @@ export async function createExpressApp() {
     }
   });
 
-  // AI Photo Analysis Endpoint
+  // Helper to fetch or read a product photo as Gemini inlineData so AI Vision sees the actual image
+  const loadProductImagePart = async (
+    rawUrl?: string
+  ): Promise<{ part: { inlineData: { data: string; mimeType: string } } | null; imageStatus: string }> => {
+    const url = (rawUrl || "").trim();
+    if (!url) return { part: null, imageStatus: "відсутнє" };
+
+    const firstUrl = url.split(/,(?=\s*(?:https?:|data:|\/))/i)[0]?.trim() || url;
+
+    if (firstUrl.startsWith("data:image/")) {
+      const match = firstUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (match && match[2].length < 5_000_000) {
+        return {
+          part: { inlineData: { mimeType: match[1], data: match[2] } },
+          imageStatus: "передано (data URL)",
+        };
+      }
+      return { part: null, imageStatus: "некоректний data URL" };
+    }
+
+    if (firstUrl.startsWith("/")) {
+      const publicRoot = path.resolve(process.cwd(), "public");
+      const resolved = path.resolve(publicRoot, firstUrl.replace(/^\/+/, ""));
+      if (resolved.startsWith(publicRoot) && fs.existsSync(resolved)) {
+        const stat = fs.statSync(resolved);
+        if (stat.size > 0 && stat.size <= 4 * 1024 * 1024) {
+          const ext = path.extname(resolved).toLowerCase();
+          const mimeType =
+            ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+          const data = fs.readFileSync(resolved).toString("base64");
+          return {
+            part: { inlineData: { data, mimeType } },
+            imageStatus: `передано локальний файл (${firstUrl})`,
+          };
+        }
+      }
+      return { part: null, imageStatus: `локальний файл не знайдено (${firstUrl})` };
+    }
+
+    if (/^https?:\/\//i.test(firstUrl)) {
+      try {
+        const imgResp = await axios.get(firstUrl, {
+          responseType: "arraybuffer",
+          timeout: 4500,
+          maxContentLength: 4 * 1024 * 1024,
+          headers: { "User-Agent": "AutoPlumb-ImageAudit/1.0" },
+        });
+        const contentType = String(imgResp.headers["content-type"] || "image/jpeg").split(";")[0].trim();
+        if (contentType.startsWith("image/") && imgResp.data) {
+          const base64 = Buffer.from(imgResp.data).toString("base64");
+          return {
+            part: { inlineData: { data: base64, mimeType: contentType } },
+            imageStatus: `завантажено для візуального аналізу (${contentType})`,
+          };
+        }
+        return { part: null, imageStatus: `посилання повернуло не зображення (${contentType})` };
+      } catch (fetchErr: any) {
+        return {
+          part: null,
+          imageStatus: `не вдалося завантажити зображення за URL (${fetchErr?.response?.status || fetchErr?.code || "timeout"})`,
+        };
+      }
+    }
+
+    return { part: null, imageStatus: "невалідний формат посилання" };
+  };
+
+  // AI Photo Analysis Endpoint (Real Multimodal Gemini Vision)
   app.post("/api/ai/photos/analyze-item", async (req, res) => {
     try {
       const apiKey = process.env.GEMINI_API_KEY;
-      if (!apiKey) return res.status(500).json({ error: "GEMINI_API_KEY not configured" });
+      if (!apiKey) {
+        return res.status(503).json({
+          error: "GEMINI_API_KEY не налаштований на сервері. Перевірте змінні середовища.",
+        });
+      }
 
-      const { name, category, brand, article, type, currentImageUrl } = req.body || {};
+      const { id, name, category, brand, article, type, currentImageUrl } = req.body || {};
       if (!name) return res.status(400).json({ error: "Product name is required" });
 
-      const { GoogleGenAI } = await import("@google/genai");
-      const client = new GoogleGenAI({ apiKey });
+      const { part: imagePart, imageStatus } = await loadProductImagePart(currentImageUrl);
+
+      const { GoogleGenAI, Type } = await import("@google/genai");
+      const client = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+      });
 
       const prompt = `
-        Ти — технічний експерт з каталогізації товарів інтернет-магазину AutoPlumb (автозапчастини та сантехніка).
-        Проаналізуй фотографію та назву товару:
+        Ти — технічний експерт з каталогізації товарів інтернет-магазину AutoPlumb (автозапчастини, сільгосптехніка та сантехніка).
+        Проаналізуй ${imagePart ? "прикріплене фото та " : ""}дані товару:
         - Назва: "${name}"
-        - Категорія: "${category || 'Не вказано'}"
-        - Бренд: "${brand || 'Не вказано'}"
-        - Артикул: "${article || 'Не вказано'}"
-        - Тип: "${type || 'auto'}"
-        - Поточне посилання на фото: "${currentImageUrl || 'відсутнє'}"
+        - Категорія: "${category || "Не вказано"}"
+        - Бренд: "${brand || "Не вказано"}"
+        - Артикул: "${article || "Не вказано"}"
+        - Тип: "${type || "auto"}"
+        - Поточне посилання на фото: "${currentImageUrl || "відсутнє"}"
+        - Статус завантаження фото: ${imageStatus}
 
         Завдання:
-        1. Визнач конкретну фізичну деталь чи виріб (наприклад: "карбюратор", "гальмівні колодки", "котушка запалювання", "змішувач для ванни", "патрубок радіатора").
+        1. Визнач конкретну фізичну деталь чи виріб українською (наприклад: "карбюратор ВАЗ 2108", "гальмівні колодки передні", "змішувач для кухні").
         2. Оціни поточне фото:
-           - Чи воно не по темі? (наприклад, якщо товар - це запчастина, а на фото зображено цілий автомобіль чи зовсім інший предмет).
-           - Чи містить воно ймовірні водяні знаки або логотипи сторонніх маркетплейсів (prom.ua, olx, тощо)?
-        3. Склади 3 найбільш точні пошукові фрази для Google Images (українською та англійською), щоб знайти чисте студійне фото САМОЇ ДЕТАЛІ на білому або прозорому фоні (без автомобіля та без сторонніх водяних знаків).
-        4. Надай рекомендацію для адміністратора магазину.
-
-        Відповідь дай ВИКЛЮЧНО у форматі JSON без жодних додаткових коментарів:
-        {
-          "physicalItem": "...",
-          "isOffTopic": true/false,
-          "isWatermarked": true/false,
-          "qualityScore": 1-10,
-          "verdict": "...",
-          "recommendation": "...",
-          "searchQueries": ["...", "...", "..."]
-        }
+           - Чи воно не по темі? (наприклад, на фото зображено цілий автомобіль, людину чи інший предмет замість самої деталі, або посилання зламане/порожнє).
+           - Чи містить воно логотипи або водяні знаки (prom.ua, olx, телефон, напис магазину)?
+           - Постав оцінку якості від 1 до 10.
+        3. Склади 3 точні пошукові фрази для Google Images (українською/англійською), щоб знайти чисте фото самої деталі на світлому фоні.
+        4. Напиши коротку чітку рекомендацію українською для адміністратора.
       `;
 
-      let responseText = "";
-      for (const modelName of ["gemini-3.6-flash", "gemini-3.8-flash", "gemini-flash-latest"]) {
-        try {
-          const aiResponse = await client.models.generateContent({
-            model: modelName,
-            contents: prompt,
-            config: {
-              responseMimeType: "application/json"
-            }
-          });
-          if (aiResponse.text) {
-            responseText = aiResponse.text;
-            break;
-          }
-        } catch (e: any) {
-          console.warn(`Model ${modelName} failed for photo analysis:`, e?.message || e);
-        }
+      const aiResponse = await client.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents: imagePart ? [imagePart, { text: prompt }] : prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              physicalItem: { type: Type.STRING },
+              isOffTopic: { type: Type.BOOLEAN },
+              isWatermarked: { type: Type.BOOLEAN },
+              qualityScore: { type: Type.NUMBER },
+              verdict: { type: Type.STRING },
+              recommendation: { type: Type.STRING },
+              searchQueries: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: [
+              "physicalItem",
+              "isOffTopic",
+              "isWatermarked",
+              "qualityScore",
+              "verdict",
+              "recommendation",
+              "searchQueries",
+            ],
+          },
+        },
+      });
+
+      const responseText = (aiResponse.text || "").trim();
+      if (!responseText) {
+        return res.status(502).json({ error: "Gemini API повернув порожню відповідь." });
       }
 
-      let result: any = null;
-      if (responseText) {
-        try {
-          const cleanJson = responseText.replace(/```json/g, "").replace(/```/g, "").trim();
-          result = JSON.parse(cleanJson);
-        } catch (e) {
-          console.warn("Failed to parse AI JSON, using fallback analysis");
-        }
-      }
+      const cleanJson = responseText.replace(/```json/g, "").replace(/```/g, "").trim();
+      const result = JSON.parse(cleanJson);
 
-      // Intelligent Fallback Analysis if AI model is rate-limited or quota exceeded
-      if (!result) {
-        const nameLower = (name || "").toLowerCase();
-        const imgLower = (currentImageUrl || "").toLowerCase();
-        const isCarWholeImage = /(?:fahrzeugbilder|parkers-images|matiz\.j|daxstreet|car-engine|stufenheck|car-review)/i.test(imgLower);
-        const isSpare = /(?:карбюратор|колодк|накладк|патрубок|підшипник|клапан|котушк|свічк|амортизатор|стартер|генератор|фільтр|насос|реле|радіатор|змішувач|кран|лійка|сифон)/i.test(nameLower);
-        const hasWatermarkDomain = /(?:prom\.ua|promstatic|olx|exist|avto\.pro|riastatic|vseosvita|carservic)/i.test(imgLower);
-        
-        // Clean item name for search
-        const cleanItem = name
-          .replace(/\b(?:Україна|Росія|Польща|Китай|шт|к-т|уп|1шт|2шт|4шт|Республіка Корея)\b/gi, '')
-          .replace(/\s+/g, ' ')
-          .trim();
-
-        result = {
-          physicalItem: cleanItem,
-          isOffTopic: isSpare && isCarWholeImage,
-          isWatermarked: hasWatermarkDomain,
-          qualityScore: isCarWholeImage ? 3 : hasWatermarkDomain ? 5 : currentImageUrl ? 8 : 1,
-          verdict: isSpare && isCarWholeImage 
-            ? "Зображено цілий автомобіль замість конкретної деталі" 
-            : hasWatermarkDomain 
-            ? "Ймовірний логотип або водяний знак постачальника" 
-            : !currentImageUrl 
-            ? "Фотографія відсутня" 
-            : "Фото прийнятної якості",
-          recommendation: isSpare && isCarWholeImage 
-            ? "Рекомендується замінити на ізольоване студійне фото деталі на білому фоні." 
-            : hasWatermarkDomain 
-            ? "Бажано замінити на чисте фото без водяних знаків маркетплейсів." 
-            : "Ви можете залишити це фото або підібрати новіше в Google.",
-          searchQueries: [
-            `${cleanItem} ізольований білий фон`,
-            `${cleanItem} фото деталі`,
-            `${cleanItem} OEM`
-          ]
-        };
-      }
-
-      // Construct Google Image search URL with clean transparent/white background filters
       const primaryQuery = (result.searchQueries && result.searchQueries[0]) || `${name} деталь`;
       const googleSearchUrl = `https://www.google.com/search?tbm=isch&tbs=ic:trans,itp:photo&q=${encodeURIComponent(primaryQuery)}`;
+      const suggestedImageUrl = getCuratedFallback(name, type || "auto", category || "", id || name);
 
       res.json({
         ...result,
-        googleSearchUrl
+        aiPowered: true,
+        visionAnalyzed: Boolean(imagePart),
+        imageStatus,
+        suggestedImageUrl,
+        googleSearchUrl,
       });
     } catch (error: any) {
       console.error("AI photo analysis failed:", error);
-      res.status(500).json({ error: error.message });
+      const rawMsg = String(error?.message || error || "");
+      const isKeyError =
+        rawMsg.includes("API_KEY_INVALID") ||
+        rawMsg.includes("API key not valid") ||
+        rawMsg.includes("PERMISSION_DENIED");
+      res.status(isKeyError ? 401 : 502).json({
+        error: isKeyError
+          ? "Недійсний або неактивний GEMINI_API_KEY. Перевірте або виберіть ключ у Settings > Secrets."
+          : rawMsg || "Помилка AI аналізу фото через Gemini API",
+      });
     }
   });
 
-  // Apply photo fix to single product
+  // Legacy server endpoints kept for compatibility — note: client writes directly via Firebase Auth Admin session
   app.post("/api/ai/photos/update-image", async (req, res) => {
     try {
       const { id, imageUrl, markApproved } = req.body || {};
@@ -663,18 +697,14 @@ export async function createExpressApp() {
         return res.status(400).json({ error: "Product id and imageUrl are required" });
       }
 
-      const updateData: any = {
-        image_url: imageUrl,
-      };
-
+      const updateData: any = { image_url: imageUrl, image: imageUrl };
       if (markApproved) {
-        // Read existing specs if available to retain custom fields
         const { data: currentItem } = await supabase.from("products").select("specs").eq("id", id).single();
         let specsObj: any = {};
         if (currentItem?.specs) {
           try {
             specsObj = typeof currentItem.specs === "string" ? JSON.parse(currentItem.specs) : currentItem.specs;
-          } catch (e) {
+          } catch {
             specsObj = { raw: currentItem.specs };
           }
         }
@@ -683,13 +713,12 @@ export async function createExpressApp() {
         updateData.specs = JSON.stringify(specsObj);
       }
 
-      const { data, error } = await supabase
-        .from("products")
-        .update(updateData)
-        .eq("id", id)
-        .select();
-
-      if (error) throw error;
+      const { data, error } = await supabase.from("products").update(updateData).eq("id", id).select();
+      if (error) {
+        return res.status(403).json({
+          error: error.message || "Сервер не має прав запису в Firestore. Виконайте оновлення з браузера адміністратора.",
+        });
+      }
       res.json({ success: true, product: data?.[0] });
     } catch (error: any) {
       console.error("Update photo failed:", error);
@@ -697,124 +726,73 @@ export async function createExpressApp() {
     }
   });
 
-  // Batch photo fix endpoint
   app.post("/api/ai/photos/batch-fix", async (req, res) => {
     try {
-      const { updates, markApproved = true } = req.body || {}; // array of { id, imageUrl }
+      const { updates, markApproved = true } = req.body || {};
       if (!Array.isArray(updates) || updates.length === 0) {
         return res.status(400).json({ error: "Updates array is required" });
       }
 
       let updatedCount = 0;
+      let firstError: string | null = null;
       const CHUNK_SIZE = 25;
       for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
         const chunk = updates.slice(i, i + CHUNK_SIZE);
         await Promise.all(
           chunk.map(async (item) => {
             if (!item.id || !item.imageUrl) return;
-            const updatePayload: any = { image_url: item.imageUrl };
+            const updatePayload: any = { image_url: item.imageUrl, image: item.imageUrl };
             if (markApproved) {
               updatePayload.specs = JSON.stringify({
                 photoApproved: true,
                 photoApprovedAt: new Date().toISOString(),
               });
             }
-            const { error } = await supabase
-              .from("products")
-              .update(updatePayload)
-              .eq("id", item.id);
+            const { error } = await supabase.from("products").update(updatePayload).eq("id", item.id);
             if (!error) updatedCount++;
+            else if (!firstError) firstError = error.message;
           })
         );
       }
 
-      res.json({ success: true, count: updatedCount });
+      if (updatedCount === 0 && firstError) {
+        return res.status(403).json({ error: firstError, count: 0 });
+      }
+      res.json({ success: true, count: updatedCount, error: firstError });
     } catch (error: any) {
       console.error("Batch photo fix failed:", error);
       res.status(500).json({ error: error.message });
     }
   });
 
-  // Background catalog auto-fix routine
-  let isFixingRunning = false;
-  const runAutoFixCatalog = async () => {
-    if (isFixingRunning) return 0;
-    isFixingRunning = true;
-    try {
-      const PAGE_SIZE = 400;
-      let offset = 0;
-      let totalFixed = 0;
-
-      while (true) {
-        const { data, error } = await supabase
-          .from("products")
-          .select("id, name, category, brand, type, image_url, specs")
-          .range(offset, offset + PAGE_SIZE - 1);
-
-        if (error || !data || data.length === 0) break;
-
-        const updates: Array<{ id: string; newUrl: string }> = [];
-
-        for (const p of data) {
-          const currentUrl = (p.image_url || "").trim();
-          const isBad = isWatermarkedOrBadPhoto(currentUrl, p.name);
-          if (isBad || !currentUrl) {
-            const cleanUrl = getCuratedFallback(p.name, p.type || "auto", p.category || "", p.id);
-            updates.push({ id: p.id, newUrl: cleanUrl });
-          }
-        }
-
-        if (updates.length > 0) {
-          const CHUNK = 25;
-          for (let i = 0; i < updates.length; i += CHUNK) {
-            const chunk = updates.slice(i, i + CHUNK);
-            await Promise.all(
-              chunk.map(async (item) => {
-                const { error: upErr } = await supabase
-                  .from("products")
-                  .update({
-                    image_url: item.newUrl,
-                    specs: JSON.stringify({
-                      photoApproved: true,
-                      photoApprovedAt: new Date().toISOString(),
-                    }),
-                  })
-                  .eq("id", item.id);
-                if (!upErr) totalFixed++;
-              })
-            );
-          }
-        }
-
-        offset += data.length;
-        if (data.length < PAGE_SIZE) break;
-      }
-      return totalFixed;
-    } catch (err) {
-      console.error("AutoFix catalog error:", err);
-      return 0;
-    } finally {
-      isFixingRunning = false;
-    }
-  };
-
-  // Endpoint to trigger full auto-fix
   app.post("/api/ai/photos/auto-fix-all", async (req, res) => {
     try {
-      const count = await runAutoFixCatalog();
-      res.json({ success: true, fixedCount: count });
+      const { data, error } = await supabase.from("products").select("id, name, category, brand, type, image_url, specs");
+      if (error || !data) {
+        return res.status(500).json({ error: error?.message || "Не вдалося завантажити товари" });
+      }
+
+      const plan: Array<{ id: string; newUrl: string }> = [];
+      for (const p of data) {
+        const currentUrl = (p.image_url || "").trim();
+        if (isWatermarkedOrBadPhoto(currentUrl, p.name) || !currentUrl) {
+          plan.push({
+            id: p.id,
+            newUrl: getCuratedFallback(p.name, p.type || "auto", p.category || "", p.id),
+          });
+        }
+      }
+
+      res.json({
+        success: false,
+        requiresClientAuth: true,
+        pendingCount: plan.length,
+        error: "Авто-виправлення записується в Firestore напряму з авторизованої адмін-сесії браузера.",
+      });
     } catch (error: any) {
       res.status(500).json({ error: error.message });
     }
   });
-
-  // Automated background schedule: run on startup (after 5s) and every 30 minutes
-  setTimeout(() => {
-    runAutoFixCatalog().catch(console.error);
-  }, 5000);
-  setInterval(() => {
-    runAutoFixCatalog().catch(console.error);
-  }, 30 * 60 * 1000);
 
   return app;
 }

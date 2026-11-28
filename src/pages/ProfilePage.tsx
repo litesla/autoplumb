@@ -236,11 +236,20 @@ export const ProfilePage: React.FC = () => {
                   </div>
                 </div>
                 <h2 className="text-xl font-black text-gray-900 dark:text-white mb-1 truncate px-2">
-                  {profile.fullName || 'Мій Профіль'}
+                  {profile.fullName || user.displayName || 'Мій Профіль'}
                 </h2>
-                <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-6 truncate px-2">{user.email}</p>
+                <p className="text-[10px] font-black text-gray-400 uppercase tracking-widest mb-3 truncate px-2">{user.email}</p>
+
+                {(user.telegramUsername || user.authProvider === 'telegram') && (
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#229ED9]/10 text-[#229ED9] text-xs font-bold mb-4">
+                    <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm4.64 6.8c-.15 1.58-.8 5.42-1.13 7.19-.14.75-.42 1-.68 1.03-.58.05-1.02-.38-1.58-.75-.88-.58-1.38-.94-2.23-1.5-.99-.65-.35-1.01.22-1.59.15-.15 2.71-2.48 2.76-2.69a.2.2 0 00-.05-.18c-.06-.05-.14-.03-.21-.02-.09.02-1.49.95-4.22 2.79-.4.27-.76.41-1.08.4-.36-.01-1.04-.2-1.55-.37-.63-.2-1.12-.31-1.08-.66.02-.18.27-.36.74-.55 2.92-1.27 4.86-2.11 5.83-2.51 2.78-1.16 3.35-1.36 3.73-1.36.08 0 .27.02.39.12.1.08.13.19.14.27-.01.06.01.24 0 .37z" />
+                    </svg>
+                    <span>{user.telegramUsername ? `@${user.telegramUsername}` : 'Telegram Mini App'}</span>
+                  </div>
+                )}
                 
-                <div className="pt-6 border-t border-gray-100 dark:border-gray-700">
+                <div className="pt-4 border-t border-gray-100 dark:border-gray-700">
                   <button 
                     onClick={handleLogout}
                     className="w-full flex items-center justify-center space-x-2 py-3 text-red-500 font-black hover:bg-red-50 dark:hover:bg-red-900/10 rounded-2xl transition-all active:scale-95"

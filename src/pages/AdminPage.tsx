@@ -10,7 +10,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
-import { supabase } from '../lib/supabaseClient';
+import { supabase, invalidateProductsCache } from '../lib/supabaseClient';
+import { auth, firebaseConfig, signInWithGoogle, testConnection } from '../lib/firebase';
 import { getColumnMapping, ColumnMapping } from '../services/geminiService';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
 
@@ -670,6 +671,8 @@ export const AdminPage: React.FC = () => {
           return { 
             ...item, 
             image: cleanImg,
+            image_url: rawImg,
+            raw_image_url: rawImg,
             type: item.type || 'auto' 
           };
         }) as Product[]);
@@ -4249,7 +4252,10 @@ export const AdminPage: React.FC = () => {
           <AdminAiPhotoStudio
             products={products}
             onProductUpdated={(updatedProduct) => {
-              setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
+              setProducts(prev => prev.map(p => p.id === updatedProduct.id ? {
+                ...updatedProduct,
+                raw_image_url: (updatedProduct as any).image_url || updatedProduct.image,
+              } : p));
             }}
             onBatchUpdated={refreshAllData}
           />
@@ -4275,35 +4281,33 @@ export const AdminPage: React.FC = () => {
               <div className="lg:col-span-2 bg-white dark:bg-gray-800 p-8 rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm">
                 <h3 className="text-xl font-black mb-6 flex items-center gap-3">
                   <Settings className="text-blue-600" />
-                  Налаштування сайту
+                  Налаштування бази даних (Cloud Firestore)
                 </h3>
                 <div className="space-y-6">
-                  <div className="bg-green-50 border border-green-100 p-6 rounded-[24px]">
+                  <div className="bg-green-50 dark:bg-green-900/20 border border-green-100 dark:border-green-800 p-6 rounded-[24px]">
                     <div className="flex items-start gap-4">
-                      <div className="bg-green-100 p-3 rounded-xl">
-                        <ShieldCheck className="text-green-600" size={24} />
+                      <div className="bg-green-100 dark:bg-green-900/40 p-3 rounded-xl">
+                        <ShieldCheck className="text-green-600 dark:text-green-400" size={24} />
                       </div>
                       <div>
-                        <h4 className="font-black text-green-900 mb-1 uppercase text-sm">База підключена до коду</h4>
-                        <p className="text-xs text-green-700/80 leading-relaxed font-medium">
-                          Ваші ключі Supabase тепер "вшиті" безпосередньо в код додатка. 
-                          Це означає, що <b>всі відвідувачі</b> сайту за замовчуванням бачать вашу базу даних 
-                          <code> qllpx...</code> без необхідності налаштовувати щось вручну.
+                        <h4 className="font-black text-green-900 dark:text-green-300 mb-1 uppercase text-sm">Cloud Firestore активна</h4>
+                        <p className="text-xs text-green-700/80 dark:text-green-400/80 leading-relaxed font-medium">
+                          Магазин працює напряму з хмарною базою даних <b>Cloud Firestore</b> з автоматичним кешуванням каталогу в IndexedDB для швидкого пошуку та захисту від перевищення квот.
                         </p>
                       </div>
                     </div>
                   </div>
 
                   <div className="p-6 bg-gray-50 dark:bg-gray-900 rounded-[24px] border border-gray-100 dark:border-gray-800">
-                    <p className="text-[10px] font-black uppercase text-gray-400 mb-4 ml-1">Активна конфігурація:</p>
+                    <p className="text-[10px] font-black uppercase text-gray-400 mb-4 ml-1">Активна конфігурація Firebase:</p>
                     <div className="space-y-3">
                       <div>
-                        <div className="text-[9px] text-gray-400 mb-1">PROJECT URL</div>
-                        <div className="font-mono text-[11px] font-bold text-gray-700 break-all">https://qllpxployhzizlicxbss.supabase.co</div>
+                        <div className="text-[9px] text-gray-400 mb-1">FIREBASE PROJECT ID</div>
+                        <div className="font-mono text-[11px] font-bold text-gray-700 dark:text-gray-200 break-all">{firebaseConfig.projectId}</div>
                       </div>
                       <div>
-                        <div className="text-[9px] text-gray-400 mb-1">ANON KEY (PUBLIC)</div>
-                        <div className="font-mono text-[11px] font-bold text-gray-700 break-all opacity-50">eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...DvlD5...</div>
+                        <div className="text-[9px] text-gray-400 mb-1">FIRESTORE DATABASE ID</div>
+                        <div className="font-mono text-[11px] font-bold text-gray-700 dark:text-gray-200 break-all">{firebaseConfig.firestoreDatabaseId}</div>
                       </div>
                     </div>
                   </div>
@@ -4312,58 +4316,20 @@ export const AdminPage: React.FC = () => {
 
               <div className="bg-white dark:bg-gray-800 p-8 rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm flex flex-col">
                 <h3 className="text-xl font-black mb-6 flex items-center gap-3">
-                  <ShieldCheck className="text-green-600" />
-                  Виправлення видимості (RLS)
-                </h3>
-                <div className="flex-1 space-y-4">
-                  <p className="text-[11px] text-gray-500 leading-relaxed font-medium">
-                    Якщо товари бачите тільки ви, а інші бачать "0" або помилку — потрібно відключити захист (RLS) у Supabase.
-                  </p>
-                  <div className="p-4 bg-gray-900 rounded-2xl">
-                    <pre className="text-[10px] text-green-400 font-mono leading-tight whitespace-pre-wrap">
-                      {`ALTER TABLE products DISABLE ROW LEVEL SECURITY;\n` +
-                       `ALTER TABLE blog DISABLE ROW LEVEL SECURITY;\n` +
-                       `ALTER TABLE content DISABLE ROW LEVEL SECURITY;\n` +
-                       `ALTER TABLE shop_settings DISABLE ROW LEVEL SECURITY;`}
-                    </pre>
-                  </div>
-                  <button 
-                    onClick={() => {
-                      navigator.clipboard.writeText(`ALTER TABLE products DISABLE ROW LEVEL SECURITY;\nALTER TABLE blog DISABLE ROW LEVEL SECURITY;\nALTER TABLE content DISABLE ROW LEVEL SECURITY;\nALTER TABLE shop_settings DISABLE ROW LEVEL SECURITY;`);
-                      alert('SQL скопійовано! Вставте його в SQL Editor у вашому Supabase Dashboard.');
-                    }}
-                    className="w-full py-3 bg-gray-100 dark:bg-gray-900 text-gray-900 dark:text-white rounded-xl font-bold text-xs hover:bg-gray-200 transition-all flex items-center justify-center gap-2"
-                  >
-                    СКОПІЮВАТИ SQL-КОМАНДУ
-                  </button>
-                </div>
-              </div>
-
-              <div className="bg-white dark:bg-gray-800 p-8 rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm">
-                <h3 className="text-xl font-black mb-6 flex items-center gap-3">
                   <ShieldAlert className="text-blue-600" />
                   Статус підключення
                 </h3>
-                <div className="space-y-4">
-                  <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl">
-                    <div className="text-[10px] text-gray-400 uppercase font-black mb-1">Цільовий проект:</div>
-                    <div className="font-mono text-[10px] break-all text-blue-600 font-bold leading-tight">
-                      {localStorage.getItem('supabase_url') ? (
-                        <span className="flex items-center gap-1">
-                          <CheckSquare size={10} className="text-green-500" />
-                          Власна база: {localStorage.getItem('supabase_url')?.split('//')[1]?.split('.')[0]}
-                        </span>
-                      ) : 'Демо-проект (qllpx...)'}
-                    </div>
-                  </div>
+                <div className="space-y-4 flex-1">
                   <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl">
                     <div className="text-[10px] text-gray-400 uppercase font-black mb-1">Статус запиту:</div>
                     <div className="font-bold flex flex-col space-y-1">
                       <div className="flex items-center justify-between">
                         <span className={totalProductsCount > 0 ? 'text-green-600' : 'text-red-500'}>
-                          {totalProductsCount > 0 ? 'Дані отримано' : fetchError ? 'ПОМИЛКА ЗАПИТУ' : 'ПОРOЖНЯ БАЗА'}
+                          {totalProductsCount > 0 ? 'База активна' : fetchError ? 'ПОМИЛКА ЗАПИТУ' : 'ПОРОЖНЯ БАЗА'}
                         </span>
-                        <span className="bg-white px-2 py-0.5 rounded border text-xs">{totalProductsCount} товарів</span>
+                        <span className="bg-white dark:bg-gray-800 px-2 py-0.5 rounded border dark:border-gray-700 text-xs">
+                          {totalProductsCount.toLocaleString('uk-UA')} товарів
+                        </span>
                       </div>
                       {fetchError && (
                         <div className="text-[10px] text-red-600 bg-red-50 p-2 rounded-lg break-all mt-2 border border-red-100">
@@ -4372,201 +4338,62 @@ export const AdminPage: React.FC = () => {
                       )}
                     </div>
                   </div>
-                  <div className="p-4 bg-amber-50 rounded-2xl border border-amber-100">
-                    <p className="text-xs text-amber-700 leading-relaxed font-medium mb-3">
-                      <b>Порада:</b> Якщо товарів 0, а помилки вище немає — база дійсно порожня. 
-                      Зробіть імпорт у вкладці "Товари". Якщо є помилка <b>"401/403"</b> — ваш ключ <code>anon</code> невірний.
-                    </p>
-                    <div className="flex flex-col gap-2">
-                       <button 
+
+                  <div className="p-4 bg-gray-50 dark:bg-gray-900/50 rounded-2xl">
+                    <div className="text-[10px] text-gray-400 uppercase font-black mb-1">Сесія адміністратора (Firestore Write):</div>
+                    <div className="text-xs font-bold text-gray-800 dark:text-gray-200">
+                      {auth.currentUser?.email ? (
+                        <span className="text-green-600">Google Auth: {auth.currentUser.email}</span>
+                      ) : (
+                        <span className="text-amber-600">Локальний режим (для запису/замовлень увійдіть через Google)</span>
+                      )}
+                    </div>
+                    {!auth.currentUser?.email && (
+                      <button
                         onClick={async () => {
-                          const { data, error } = await supabase.from('products').select('*').limit(1);
-                          if (error) {
-                            alert(`Error detail: ${JSON.stringify(error, null, 2)}`);
-                          } else {
-                            alert(`Success! Data received: ${JSON.stringify(data, null, 2)}`);
+                          try {
+                            await signInWithGoogle();
+                            await refreshAllData();
+                          } catch (err: any) {
+                            alert('Помилка Google входу: ' + (err?.message || err));
                           }
                         }}
-                        className="w-full py-2 bg-blue-600 text-white rounded-lg text-[10px] font-bold hover:bg-blue-700 flex items-center justify-center gap-2"
+                        className="mt-3 w-full py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all"
                       >
-                        <Wand2 size={12} />
-                        ТЕСТУВАТИ З'ЄДНАННЯ (ДЕТАЛЬНО)
+                        Увійти через Google (vajopyrto@gmail.com)
                       </button>
-                      <button 
-                        onClick={async () => {
-                          navigator.clipboard.writeText(`ALTER PUBLICATION supabase_realtime ADD TABLE orders;`);
-                          alert('SQL скопійовано! Запустіть це в SQL Editor, щоб включити Realtime для замовлень.');
-                        }}
-                        className="w-full py-2 bg-purple-600 text-white rounded-lg text-[10px] font-bold hover:bg-purple-700 flex items-center justify-center gap-2"
-                      >
-                        <Bell size={12} />
-                        УВІМКНУТИ REALTIME (SQL)
-                      </button>
-                    </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-2 pt-2">
+                    <button
+                      onClick={async () => {
+                        const ok = await testConnection();
+                        const { data, error } = await supabase.from('products').select('id,name,type,price').limit(1);
+                        if (error) {
+                          alert(`Помилка з'єднання: ${JSON.stringify(error, null, 2)}`);
+                        } else {
+                          alert(`З'єднання з Firestore ${ok ? 'активне' : 'з кешу'}! Товарів у базі: ${totalProductsCount}. Приклад: ${JSON.stringify(data?.[0] || {}, null, 2)}`);
+                        }
+                      }}
+                      className="w-full py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 flex items-center justify-center gap-2"
+                    >
+                      <Wand2 size={14} />
+                      ТЕСТУВАТИ З'ЄДНАННЯ З FIRESTORE
+                    </button>
+                    <button
+                      onClick={async () => {
+                        await invalidateProductsCache();
+                        await refreshAllData();
+                        alert('Кеш каталогу очищено та синхронізовано з Firestore!');
+                      }}
+                      className="w-full py-2.5 bg-purple-600 text-white rounded-xl text-xs font-bold hover:bg-purple-700 flex items-center justify-center gap-2"
+                    >
+                      <RotateCw size={14} />
+                      ОНОВИТИ КЕШ КАТАЛОГУ
+                    </button>
                   </div>
                 </div>
-              </div>
-
-              <div className="bg-white dark:bg-gray-800 p-8 rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm">
-                <h3 className="text-xl font-black mb-6 flex items-center gap-3 text-red-500">
-                  <ShieldAlert />
-                  Рішення "0 товарів"
-                </h3>
-                <div className="space-y-4">
-                  <p className="text-sm text-gray-600 dark:text-gray-400">
-                    Якщо в базі Є товари, але ви бачите 0 — це <b>RLS (Row Level Security)</b>. 
-                    Скопіюйте SQL нижче, зайдіть в <b>SQL Editor</b> у Supabase і виконайте його:
-                  </p>
-                  <div className="bg-gray-900 text-green-400 p-4 rounded-xl font-mono text-[10px] leading-relaxed">
-                    ALTER TABLE products DISABLE ROW LEVEL SECURITY;<br/>
-                    ALTER TABLE orders DISABLE ROW LEVEL SECURITY;<br/>
-                    ALTER TABLE blog DISABLE ROW LEVEL SECURITY;<br/>
-                    ALTER TABLE shop_settings DISABLE ROW LEVEL SECURITY;
-                  </div>
-                  <button 
-                    onClick={() => {
-                      const sql = `ALTER TABLE products DISABLE ROW LEVEL SECURITY;
-ALTER TABLE orders DISABLE ROW LEVEL SECURITY;
-ALTER TABLE blog DISABLE ROW LEVEL SECURITY;
-ALTER TABLE shop_settings DISABLE ROW LEVEL SECURITY;`;
-                      navigator.clipboard.writeText(sql);
-                      alert('SQL (для всіх таблиць) скопійовано! Зайдіть у Supabase -> SQL Editor -> Новий запит -> Вставте і натисніть Run.');
-                    }}
-                    className="w-full py-4 bg-red-600 text-white rounded-xl font-bold text-sm hover:bg-red-700 shadow-lg shadow-red-200 transition-all flex items-center justify-center gap-2"
-                  >
-                    Скопіювати SQL для всього сайту
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="bg-white dark:bg-gray-800 p-8 rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm">
-              <div className="flex items-center space-x-3 mb-6 text-blue-600 font-bold">
-                <Package size={24} />
-                <h3>Базовий SQL для структури</h3>
-              </div>
-              <div className="space-y-4">
-                <div className="text-xs font-bold text-gray-400 uppercase">Таблиця Products</div>
-                <pre className="bg-gray-900 text-gray-100 p-4 rounded-xl text-xs overflow-x-auto">
-                  {`ALTER TABLE products ADD COLUMN IF NOT EXISTS type TEXT DEFAULT 'auto';
-ALTER TABLE products ADD COLUMN IF NOT EXISTS brand TEXT;
-ALTER TABLE products ADD COLUMN IF NOT EXISTS article TEXT;
-ALTER TABLE products ADD COLUMN IF NOT EXISTS image_url TEXT;`}
-                </pre>
-
-                <div className="text-xs font-bold text-gray-400 uppercase mt-4">Таблиця Content (ВИРІШУЄ ПОМИЛКУ РЕДАКТОРА КОНТЕНТУ & HELPER)</div>
-                <div className="bg-blue-50 border border-blue-100 p-4 rounded-xl text-xs text-blue-800 leading-relaxed font-semibold">
-                  ⚠️ Якщо у вас не зберегаються налаштування сайту або налаштування розділу Hero, виконайте цей SQL запит у вашому Supabase, щоб створити таблицю dynamic-content:
-                </div>
-                <pre className="bg-gray-900 text-blue-400 p-4 rounded-xl text-xs overflow-x-auto">
-{`CREATE TABLE IF NOT EXISTS content (
-  key TEXT PRIMARY KEY,
-  value JSONB NOT NULL,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-ALTER TABLE content DISABLE ROW LEVEL SECURITY;`}
-                </pre>
-
-                <div className="text-xs font-bold text-gray-400 uppercase mt-4">Таблиця Blog (ДЛЯ СТАТЕЙ ТА НОВИН)</div>
-                <div className="bg-indigo-50 border border-indigo-100 p-4 rounded-xl text-xs text-indigo-800 leading-relaxed font-semibold">
-                  ⚠️ Якщо ви бажаєте створити або переналаштувати таблицю для блогу, виконайте цей SQL:
-                </div>
-                <pre className="bg-gray-900 text-indigo-400 p-4 rounded-xl text-xs overflow-x-auto">
-{`CREATE TABLE IF NOT EXISTS blog (
-  id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-  title TEXT NOT NULL,
-  excerpt TEXT NOT NULL,
-  content TEXT NOT NULL,
-  author TEXT NOT NULL,
-  category TEXT NOT NULL,
-  image_url TEXT,
-  read_time TEXT,
-  created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
-ALTER TABLE blog DISABLE ROW LEVEL SECURITY;`}
-                </pre>
-                
-                <div className="text-xs font-bold text-gray-400 uppercase mt-4">Таблиця Orders (ВИРІШУЄ ПОМИЛКУ ОФОРМЛЕННЯ)</div>
-                <div className="bg-amber-50 border border-amber-100 p-4 rounded-xl text-xs text-amber-800 leading-relaxed font-semibold">
-                  ⚠️ Якщо у користувачів виникає помилка при оформленні — це означає, що ваша таблиця orders має застарілу або неправильну структуру. Виконайте SQL скрипт нижче: він видалить стару пусту таблицю і створить правильну з усіма необхідними полями.
-                </div>
-                <pre className="bg-gray-900 text-green-400 p-4 rounded-xl text-[10px] overflow-x-auto leading-tight font-mono">
-{`DROP TABLE IF EXISTS orders CASCADE;
-
-CREATE TABLE orders (
-  id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  items TEXT NOT NULL,
-  total_price NUMERIC NOT NULL,
-  phone TEXT NOT NULL,
-  delivery_address TEXT NOT NULL,
-  status TEXT DEFAULT 'pending' NOT NULL,
-  user_id TEXT
-);
-
-ALTER TABLE orders DISABLE ROW LEVEL SECURITY;`}
-                </pre>
-                <button 
-                  onClick={() => {
-                    const sql = `DROP TABLE IF EXISTS orders CASCADE;
-
-CREATE TABLE orders (
-  id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  items TEXT NOT NULL,
-  total_price NUMERIC NOT NULL,
-  phone TEXT NOT NULL,
-  delivery_address TEXT NOT NULL,
-  status TEXT DEFAULT 'pending' NOT NULL,
-  user_id TEXT
-);
-
-ALTER TABLE orders DISABLE ROW LEVEL SECURITY;`;
-                    navigator.clipboard.writeText(sql);
-                    alert('SQL-скрипт копіювання успішно завершено! Вставте його в SQL Editor у Supabase та натисніть Run.');
-                  }}
-                  className="w-full py-3 bg-blue-600 text-white rounded-xl text-xs font-black shadow-lg shadow-blue-200 hover:bg-blue-700 transition-all flex items-center justify-center gap-2"
-                >
-                  СКОПІЮВАТИ SQL ДЛЯ ОНОВЛЕННЯ ЗАМОВЛЕНЬ
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-              <div className="bg-amber-50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/30 p-8 rounded-[32px]">
-                <div className="flex items-center space-x-3 mb-4 text-amber-600">
-                  <Settings size={24} />
-                  <h4 className="font-bold">Налаштування на Netlify</h4>
-                </div>
-                <p className="text-sm text-amber-800 dark:text-amber-400 mb-4">
-                  Якщо ви задеплоїли додаток на Netlify, вам потрібно вручну додати змінні оточення:
-                </p>
-                <ol className="text-xs text-amber-800 dark:text-amber-400 list-decimal ml-4 space-y-2">
-                  <li>Зайдіть у дешборд <b>Netlify</b></li>
-                  <li>Оберіть свій сайт → <b>Site configuration</b></li>
-                  <li><b>Environment variables</b> → <b>Add a variable</b></li>
-                  <li>Додайте <b>VITE_SUPABASE_URL</b> та його значення</li>
-                  <li>Додайте <b>VITE_SUPABASE_ANON_KEY</b> та його значення</li>
-                  <li>Додайте <b>GEMINI_API_KEY</b> для авто-генерації блогу</li>
-                  <li>Перезапустіть деплой (Deploys → Trigger deploy)</li>
-                </ol>
-              </div>
-
-              <div className="bg-gray-50 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-700 p-8 rounded-[32px]">
-                <div className="flex items-center space-x-3 mb-4 text-gray-600 dark:text-gray-400">
-                  <RotateCw size={24} />
-                  <h4 className="font-bold">Після виправлення</h4>
-                </div>
-                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  Коли ви внесете зміни в базу або налаштування на Netlify:
-                </p>
-                <ul className="text-xs text-gray-600 dark:text-gray-400 list-disc ml-4 space-y-2">
-                  <li>Обов'язково оновіть сторінку в браузері</li>
-                  <li>Використовуйте кнопку "Оновити" для перевірки з'єднання</li>
-                  <li>Якщо помилки залишаються, перевірте чи немає зайвих пробілів у секретах</li>
-                </ul>
               </div>
             </div>
           </div>

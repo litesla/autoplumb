@@ -29,6 +29,7 @@ import { BottomNav } from './components/BottomNav';
 import { MaintenanceBanner } from './components/MaintenanceBanner';
 import { supabase } from './lib/supabaseClient';
 import { useAuth } from './context/AuthContext';
+import { useTelegram } from './hooks/useTelegram';
 
 const AppContent = () => {
   const location = useLocation();
@@ -40,6 +41,9 @@ const AppContent = () => {
   const { isAdmin } = useAuth();
   const headerRef = React.useRef<{ openSearch: () => void; openMobileMenu: () => void }>(null);
   const navigate = useNavigate();
+
+  // Initialize and synchronize Telegram WebApp native navigation and events
+  useTelegram();
 
   React.useEffect(() => {
     const handleQuota = () => setIsQuotaExceeded(true);
@@ -138,16 +142,16 @@ const AppContent = () => {
   }
 
   return (
-    <div className="min-h-screen bg-white dark:bg-black font-['Inter',sans-serif] transition-colors duration-300">
+    <div className="min-h-screen bg-[#f5f6f8] dark:bg-[#111318] text-slate-900 dark:text-zinc-100 font-sans transition-colors duration-200">
       {!isAdminRoute && (
-        <div className="sticky top-0 z-[110]">
+        <>
           {isQuotaExceeded && (
-            <div className="bg-red-600 text-white py-3 px-4 text-center text-sm font-black flex items-center justify-center gap-3 animate-slide-in">
-              <Package size={18} />
-              Вичерпано добовий ліміт запитів (Firestore Quota). Товари можуть тимчасово не відображатися.
+            <div className="bg-red-600 text-white py-2.5 px-4 text-center text-xs sm:text-sm font-bold flex items-center justify-center gap-3">
+              <Package size={16} />
+              <span>Вичерпано добовий ліміт запитів (Firestore Quota). Товари можуть тимчасово не відображатися.</span>
               <button 
                 onClick={() => setIsQuotaExceeded(false)}
-                className="ml-4 opacity-50 hover:opacity-100"
+                className="ml-2 opacity-70 hover:opacity-100 p-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -158,14 +162,11 @@ const AppContent = () => {
             ref={headerRef}
             onCartOpen={() => setIsCartOpen(true)} 
             onFilterOpen={() => {
-              // This is a bit tricky since HomePage manages its own filter state.
-              // We can use a custom event or a context if needed, but for now
-              // let's assume we want to trigger the filter on the current page if it exists.
               const filterBtn = document.querySelector('[data-filter-trigger]') as HTMLButtonElement;
               if (filterBtn) filterBtn.click();
             }}
           />
-        </div>
+        </>
       )}
         
         <Routes>
@@ -202,30 +203,30 @@ const AppContent = () => {
         <AnimatePresence>
           {showBackToTop && !isAdminRoute && (
             <motion.button
-              initial={{ opacity: 0, scale: 0.5 }}
+              initial={{ opacity: 0, scale: 0.85 }}
               animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.5 }}
+              exit={{ opacity: 0, scale: 0.85 }}
               onClick={scrollToTop}
-              className="fixed bottom-24 right-8 z-50 p-4 bg-white dark:bg-gray-900 text-blue-600 dark:text-blue-400 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800 hover:bg-blue-600 hover:text-white transition-all active:scale-90"
+              aria-label="Догори"
+              className="fixed bottom-20 md:bottom-8 right-4 md:right-8 z-50 w-11 h-11 flex items-center justify-center bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-slate-800 dark:text-slate-100 rounded-xl shadow-lg border border-slate-200/80 dark:border-zinc-800 hover:bg-blue-600 hover:text-white hover:border-blue-600 transition-all active:scale-95 cursor-pointer"
             >
-              <ArrowUp size={24} />
+              <ArrowUp size={20} />
             </motion.button>
           )}
         </AnimatePresence>
 
         {!isAdminRoute && (
-          <footer className="bg-slate-900 text-slate-300 pt-16 pb-28 md:pb-12 border-t border-slate-800 transition-colors">
+          <footer className="bg-[#181b22] text-zinc-300 pt-12 pb-24 md:pb-10 border-t border-zinc-800/80 transition-colors">
             <div className="container mx-auto px-4 max-w-7xl">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10 pb-12 border-b border-slate-800">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8 pb-10 border-b border-zinc-800/80">
                 
                 {/* Column 1: Store info & Direct Contacts */}
-                <div className="space-y-4">
-                  <div className="flex items-center gap-2">
-                    <span className="text-2xl font-black text-white tracking-tight">AutoPlumb</span>
-                    <span className="w-2 h-2 rounded-full bg-blue-500 mb-1"></span>
-                  </div>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    Спеціалізований інтернет-магазин запчастин для авто, тракторів МТЗ/ЮМЗ, а також систем опалення та сучасної сантехніки.
+                <div className="space-y-3">
+                  <Link to="/" className="inline-block">
+                    <span className="text-xl font-display font-extrabold text-white tracking-tight">AutoPlumb</span>
+                  </Link>
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Інтернет-магазин автозапчастин, комплектуючих МТЗ/ЮМЗ та сантехніки з доставкою по Україні.
                   </p>
                   <div className="space-y-2 pt-2 text-xs">
                     <div className="flex items-center gap-2">

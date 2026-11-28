@@ -2,14 +2,20 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { auth } from '../lib/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { authService, AppUser, ADMIN_EMAILS } from '../services/authService';
+import { getTelegramUser, isRunningInTelegram, initTelegramMiniApp } from '../lib/telegram';
+import { TelegramUser } from '../types/telegram';
 
 export interface AuthContextType {
   user: AppUser | null;
   isAdmin: boolean;
   loading: boolean;
+  isTelegramWebApp: boolean;
+  telegramUser: TelegramUser | null;
   loginWithEmail: (email: string, password: string) => Promise<AppUser>;
   registerWithEmail: (email: string, password: string, fullName?: string) => Promise<AppUser>;
   loginWithGoogle: (hintEmail?: string, hintName?: string) => Promise<AppUser>;
+  loginWithTelegram: (customTgUser?: Partial<TelegramUser>) => Promise<AppUser>;
+  loginWithTelegramUsername: (username: string, displayName?: string) => Promise<AppUser>;
   loginAsAdmin: () => Promise<AppUser>;
   loginAsDemoCustomer: () => Promise<AppUser>;
   logout: () => Promise<void>;
@@ -20,16 +26,39 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AppUser | null>(() => authService.getCurrentUser());
   const [loading, setLoading] = useState(true);
+  const [isTelegramWebApp, setIsTelegramWebApp] = useState(false);
+  const [telegramUser, setTelegramUser] = useState<TelegramUser | null>(null);
 
   useEffect(() => {
-    // 1. Initial sync from authService
+    // 1. Initialize Telegram Mini App runtime params
+    initTelegramMiniApp();
+    const inTg = isRunningInTelegram();
+    const tgUser = getTelegramUser();
+    setIsTelegramWebApp(inTg);
+    setTelegramUser(tgUser);
+
+    // 2. Initial sync from authService
     const initial = authService.getCurrentUser();
     if (initial) {
       setUser(initial);
       setLoading(false);
+    } else if (inTg && tgUser) {
+      // Auto-authenticate Telegram Mini App user seamlessly
+      authService.loginWithTelegram(tgUser)
+        .then(tgLoggedIn => {
+          setUser(tgLoggedIn);
+        })
+        .catch(err => {
+          console.warn('Auto Telegram login note:', err);
+        })
+        .finally(() => {
+          setLoading(false);
+        });
+    } else {
+      setLoading(false);
     }
 
-    // 2. Listen for Firebase Auth changes if available
+    // 3. Listen for Firebase Auth changes if available
     const unsubscribeFb = onAuthStateChanged(auth, (currentUser) => {
       if (currentUser) {
         const isAdmin = ADMIN_EMAILS.includes(currentUser.email?.toLowerCase() || '');
@@ -40,7 +69,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           photoURL: currentUser.photoURL,
           phoneNumber: currentUser.phoneNumber,
           emailVerified: currentUser.emailVerified,
-          role: isAdmin ? 'admin' : 'customer'
+          role: isAdmin ? 'admin' : 'customer',
+          authProvider: 'google'
         };
         setUser(mapped);
         authService.setCurrentUser(mapped);
@@ -48,7 +78,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setLoading(false);
     });
 
-    // 3. Listen for internal auth events (login, logout, demo switch across tabs)
+    // 4. Listen for internal auth events (login, logout, demo switch across tabs)
     const handleAuthEvent = (e: any) => {
       const updated = e?.detail !== undefined ? e.detail : authService.getCurrentUser();
       setUser(updated);
@@ -57,8 +87,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     window.addEventListener('autoplumb_auth_changed', handleAuthEvent);
     window.addEventListener('storage', handleAuthEvent);
-
-    setLoading(false);
 
     return () => {
       unsubscribeFb();
@@ -72,7 +100,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ADMIN_EMAILS.includes(user.email?.toLowerCase() || '') ||
       user.role === 'admin' ||
       user.email?.toLowerCase().includes('vajopyrto') ||
-      user.email?.toLowerCase().includes('admin@autoplumb')
+      user.email?.toLowerCase().includes('admin@autoplumb') ||
+      user.telegramUsername?.toLowerCase() === 'vajopyrto'
     )
   );
 
@@ -90,6 +119,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loginWithGoogle = async (hintEmail?: string, hintName?: string): Promise<AppUser> => {
     const loggedIn = await authService.loginWithGoogle(hintEmail, hintName);
+    setUser(loggedIn);
+    return loggedIn;
+  };
+
+  const loginWithTelegram = async (customTgUser?: Partial<TelegramUser>): Promise<AppUser> => {
+    const loggedIn = await authService.loginWithTelegram(customTgUser);
+    setUser(loggedIn);
+    return loggedIn;
+  };
+
+  const loginWithTelegramUsername = async (username: string, displayName?: string): Promise<AppUser> => {
+    const loggedIn = await authService.loginWithTelegramUsername(username, displayName);
     setUser(loggedIn);
     return loggedIn;
   };
@@ -117,9 +158,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user, 
         isAdmin, 
         loading, 
+        isTelegramWebApp,
+        telegramUser,
         loginWithEmail, 
         registerWithEmail, 
         loginWithGoogle, 
+        loginWithTelegram,
+        loginWithTelegramUsername,
         loginAsAdmin, 
         loginAsDemoCustomer, 
         logout 

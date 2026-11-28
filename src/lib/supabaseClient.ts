@@ -1,16 +1,162 @@
 import { createClient } from '@supabase/supabase-js';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  addDoc,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  onSnapshot,
+  serverTimestamp,
+  getCountFromServer,
+  writeBatch,
+  Timestamp,
+} from 'firebase/firestore';
+import { db, auth } from './firebase';
 import { TOP_RECOMMENDED_PRODUCTS, SPECIAL_RECOMMENDED_PRODUCTS } from '../data/recommendedProducts';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
 import { getCuratedFallback } from '../services/productImageService';
 
-// Fallback in-memory and localStorage backed data store
 const STORAGE_PREFIX = 'autoplumb_db_';
+const IDB_NAME = 'autoplumb_firestore_cache';
+const IDB_STORE = 'catalog';
+const IDB_VERSION = 1;
+const CATALOG_CACHE_KEY = 'products_v1';
+const CATALOG_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
 const memoryCache = new Map<string, any>();
 
-function getStorage<T>(key: string, defaultVal: T): T {
-  if (memoryCache.has(key)) {
-    return memoryCache.get(key) as T;
+// Cached in-memory & deduplicated products catalog
+let memoryProducts: any[] | null = null;
+let memoryProductsTimestamp = 0;
+let inFlightCatalogPromise: Promise<any[]> | null = null;
+let cachedCountValue: number | null = null;
+let cachedCountTimestamp = 0;
+let inFlightCountPromise: Promise<number> | null = null;
+
+// ==================== Helpers ====================
+
+function toIsoString(val: any): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (val instanceof Timestamp || typeof val?.toDate === 'function') {
+    try {
+      return val.toDate().toISOString();
+    } catch {
+      return new Date().toISOString();
+    }
   }
+  if (typeof val?.seconds === 'number') {
+    return new Date(val.seconds * 1000).toISOString();
+  }
+  if (val instanceof Date) return val.toISOString();
+  return String(val);
+}
+
+function normalizeDoc(table: string, id: string, raw: Record<string, any>): any {
+  const base: Record<string, any> = { ...raw, id };
+
+  // Convert any Firestore Timestamps to ISO strings for PostgREST compatibility
+  for (const key of Object.keys(base)) {
+    const v = base[key];
+    if (v && (v instanceof Timestamp || typeof v?.toDate === 'function' || (typeof v === 'object' && typeof v.seconds === 'number' && typeof v.nanoseconds === 'number'))) {
+      base[key] = toIsoString(v);
+    }
+  }
+
+  if (table === 'products') {
+    const img = base.image_url || base.image || '';
+    return {
+      ...base,
+      image: img,
+      image_url: img,
+      type: base.type || 'auto',
+      price: Number(base.price ?? 0),
+      stock: Number(base.stock ?? 0),
+      brand: base.brand ?? '',
+      article: base.article ?? '',
+      category: base.category ?? '',
+      description: base.description ?? '',
+      created_at: base.created_at || toIsoString(raw.createdAt) || new Date().toISOString(),
+    };
+  }
+
+  if (table === 'content') {
+    const key = base.key || id;
+    const value = base.value !== undefined ? base.value : { ...raw };
+    return {
+      ...base,
+      id,
+      key,
+      value,
+    };
+  }
+
+  if (table === 'blog') {
+    const img = base.image_url || base.image || '';
+    const readTime = base.read_time || base.readTime || '5 хв';
+    const createdAt = base.created_at || base.createdAt || new Date().toISOString();
+    return {
+      ...base,
+      image: img,
+      image_url: img,
+      read_time: readTime,
+      readTime,
+      created_at: createdAt,
+      createdAt,
+    };
+  }
+
+  if (table === 'reviews') {
+    const productId = base.product_id || base.productId || '';
+    const userId = base.user_id || base.userId || '';
+    const userName = base.user_name || base.userName || 'Користувач';
+    const createdAt = base.created_at || base.createdAt || new Date().toISOString();
+    return {
+      ...base,
+      product_id: productId,
+      productId,
+      user_id: userId,
+      userId,
+      user_name: userName,
+      userName,
+      created_at: createdAt,
+      createdAt,
+    };
+  }
+
+  if (table === 'user_profiles') {
+    const fullName = base.full_name ?? base.fullName ?? '';
+    const savedAddresses = base.saved_addresses ?? base.savedAddresses ?? [];
+    return {
+      ...base,
+      full_name: fullName,
+      fullName,
+      saved_addresses: savedAddresses,
+      savedAddresses,
+    };
+  }
+
+  if (table === 'orders') {
+    return {
+      ...base,
+      created_at: base.created_at || toIsoString(raw.createdAt) || new Date().toISOString(),
+      status: base.status || 'pending',
+      total_price: Number(base.total_price ?? 0),
+    };
+  }
+
+  return base;
+}
+
+// ==================== Local / IndexedDB Cache ====================
+
+function getStorage<T>(key: string, defaultVal: T): T {
+  if (memoryCache.has(key)) return memoryCache.get(key) as T;
   if (typeof window !== 'undefined') {
     try {
       const item = localStorage.getItem(STORAGE_PREFIX + key);
@@ -21,7 +167,6 @@ function getStorage<T>(key: string, defaultVal: T): T {
       }
     } catch {}
   }
-  memoryCache.set(key, defaultVal);
   return defaultVal;
 }
 
@@ -33,7 +178,88 @@ function setStorage<T>(key: string, val: T): void {
   } catch {}
 }
 
-// Initial mock tables
+function openCacheDb(): Promise<IDBDatabase | null> {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(IDB_NAME, IDB_VERSION);
+      req.onupgradeneeded = () => {
+        const database = req.result;
+        if (!database.objectStoreNames.contains(IDB_STORE)) {
+          database.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function readIdbCatalog(): Promise<{ items: any[]; totalCount: number; updatedAt: number } | null> {
+  const database = await openCacheDb();
+  if (!database) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(CATALOG_CACHE_KEY);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function writeIdbCatalog(items: any[]): Promise<void> {
+  const database = await openCacheDb();
+  if (!database) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      store.put({ items, totalCount: items.length, updatedAt: Date.now() }, CATALOG_CACHE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function invalidateProductsCache(): Promise<void> {
+  memoryProducts = null;
+  memoryProductsTimestamp = 0;
+  cachedCountValue = null;
+  cachedCountTimestamp = 0;
+  inFlightCatalogPromise = null;
+  inFlightCountPromise = null;
+  const database = await openCacheDb();
+  if (!database) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = database.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(CATALOG_CACHE_KEY);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+export async function getCatalogCacheInfo(): Promise<{ cachedCount: number; updatedAt: number | null }> {
+  if (memoryProducts) {
+    return { cachedCount: memoryProducts.length, updatedAt: memoryProductsTimestamp || Date.now() };
+  }
+  const idb = await readIdbCatalog();
+  return { cachedCount: idb?.items?.length || 0, updatedAt: idb?.updatedAt || null };
+}
+
+// ==================== Fallback Curated Data ====================
+
 const initialProducts = [...TOP_RECOMMENDED_PRODUCTS, ...SPECIAL_RECOMMENDED_PRODUCTS].map((p, idx) => {
   const resolvedImg = p.image || getCuratedFallback(p.name, p.type || 'auto', p.category, p.id || `prod-${idx + 1}`);
   return {
@@ -43,7 +269,7 @@ const initialProducts = [...TOP_RECOMMENDED_PRODUCTS, ...SPECIAL_RECOMMENDED_PRO
     image_url: resolvedImg,
     created_at: new Date(Date.now() - idx * 3600000).toISOString(),
     specs: (p as any).specs || {},
-    type: p.type || 'auto'
+    type: p.type || 'auto',
   };
 });
 
@@ -55,44 +281,317 @@ const initialContent = [
       maintenanceMode: false,
       techBannerMode: false,
       storeName: 'AutoPlumb',
-      phone: '+380 (67) 000-00-00',
-      address: 'Київ, вул. Автотранспортна, 12'
+      phone: '+38 (067) 123-45-67',
+      supportEmail: 'support@autoplumb.ua',
+      notifications: true,
+      address: 'Київ, вул. Автотранспортна, 12',
     },
-    created_at: new Date().toISOString()
-  }
+    created_at: new Date().toISOString(),
+  },
 ];
 
 const initialBlog = fallbackBlogPosts.map((b, idx) => ({
   ...b,
   image_url: b.image || '',
-  created_at: b.createdAt || new Date(Date.now() - idx * 86400000).toISOString()
+  read_time: b.readTime || '5 хв',
+  created_at: b.createdAt || new Date(Date.now() - idx * 86400000).toISOString(),
 }));
 
-// Local table cache
-function getTableData(table: string): any[] {
-  if (table === 'products') return getStorage('products', initialProducts);
-  if (table === 'content') return getStorage('content', initialContent);
-  if (table === 'blog') return getStorage('blog', initialBlog);
-  if (table === 'orders') return getStorage('orders', []);
-  if (table === 'reviews') return getStorage('reviews', []);
-  if (table === 'user_profiles') return getStorage('user_profiles', []);
-  return getStorage(table, []);
+function isQuotaError(err: any): boolean {
+  const msg = String(err?.code || err?.message || err || '').toLowerCase();
+  return msg.includes('resource-exhausted') || msg.includes('quota');
 }
 
-function saveTableData(table: string, data: any[]): void {
-  setStorage(table, data);
-  // Notify listeners
+function isPermissionError(err: any): boolean {
+  const msg = String(err?.code || err?.message || err || '').toLowerCase();
+  return msg.includes('permission-denied') || msg.includes('missing or insufficient permissions');
+}
+
+function notifyQuotaIfNeeded(err: any) {
+  if (isQuotaError(err) && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('firestore-quota-exceeded'));
+  }
+}
+
+function emitDbChange(table: string, data: any[]) {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('autoplumb_db_change', { detail: { table, data } }));
   }
 }
 
-// Evaluate condition on an item
+// ==================== Firestore Loaders ====================
+
+async function getServerProductsCount(): Promise<number> {
+  if (cachedCountValue !== null && Date.now() - cachedCountTimestamp < 60_000) {
+    return cachedCountValue;
+  }
+  if (inFlightCountPromise) return inFlightCountPromise;
+
+  inFlightCountPromise = (async () => {
+    try {
+      const snap = await getCountFromServer(collection(db, 'products'));
+      const count = snap.data().count;
+      cachedCountValue = count;
+      cachedCountTimestamp = Date.now();
+      return count;
+    } catch (err) {
+      notifyQuotaIfNeeded(err);
+      if (memoryProducts) return memoryProducts.length;
+      const idb = await readIdbCatalog();
+      if (idb?.items?.length) return idb.items.length;
+      throw err;
+    } finally {
+      inFlightCountPromise = null;
+    }
+  })();
+
+  return inFlightCountPromise;
+}
+
+async function loadAllProducts(): Promise<any[]> {
+  if (memoryProducts && Date.now() - memoryProductsTimestamp < CATALOG_TTL_MS) {
+    return memoryProducts;
+  }
+  if (inFlightCatalogPromise) {
+    return inFlightCatalogPromise;
+  }
+
+  inFlightCatalogPromise = (async () => {
+    const idb = await readIdbCatalog();
+    const idbFresh = idb && idb.items && idb.items.length > 0 && Date.now() - idb.updatedAt < CATALOG_TTL_MS;
+
+    if (idbFresh) {
+      try {
+        const serverCount = await getServerProductsCount();
+        if (serverCount === idb.items.length) {
+          memoryProducts = idb.items;
+          memoryProductsTimestamp = idb.updatedAt;
+          return memoryProducts;
+        }
+      } catch {
+        // Use fresh IndexedDB cache if count check failed offline/quota
+        memoryProducts = idb.items;
+        memoryProductsTimestamp = idb.updatedAt;
+        return memoryProducts;
+      }
+    }
+
+    try {
+      const snap = await getDocs(collection(db, 'products'));
+      const items: any[] = [];
+      snap.forEach((docSnap) => {
+        items.push(normalizeDoc('products', docSnap.id, docSnap.data()));
+      });
+
+      memoryProducts = items;
+      memoryProductsTimestamp = Date.now();
+      cachedCountValue = items.length;
+      cachedCountTimestamp = Date.now();
+      writeIdbCatalog(items).catch(() => {});
+      return items;
+    } catch (err) {
+      notifyQuotaIfNeeded(err);
+      console.warn('Firestore products load failed, checking cached fallback:', err);
+      if (idb?.items?.length) {
+        memoryProducts = idb.items;
+        memoryProductsTimestamp = idb.updatedAt;
+        return idb.items;
+      }
+      return initialProducts;
+    } finally {
+      inFlightCatalogPromise = null;
+    }
+  })();
+
+  return inFlightCatalogPromise;
+}
+
+async function loadTableFromFirestore(table: string, filters: Array<{ col: string; op: string; rawVal: string }>): Promise<any[]> {
+  if (table === 'products') {
+    // Fast path: single doc lookup by id
+    const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
+    if (idFilter && filters.length === 1) {
+      const targetId = decodeURIComponent(idFilter.rawVal);
+      if (memoryProducts) {
+        const found = memoryProducts.find((p) => String(p.id) === targetId);
+        if (found) return [found];
+      }
+      try {
+        const docSnap = await getDoc(doc(db, 'products', targetId));
+        if (docSnap.exists()) {
+          return [normalizeDoc('products', docSnap.id, docSnap.data())];
+        }
+        return [];
+      } catch (err) {
+        notifyQuotaIfNeeded(err);
+        const fb = initialProducts.find((p) => String(p.id) === targetId);
+        return fb ? [fb] : [];
+      }
+    }
+    return loadAllProducts();
+  }
+
+  if (table === 'content') {
+    const keyFilter = filters.find((f) => (f.col === 'key' || f.col === 'id') && f.op === 'eq');
+    if (keyFilter) {
+      const docKey = decodeURIComponent(keyFilter.rawVal);
+      try {
+        const docSnap = await getDoc(doc(db, 'content', docKey));
+        if (docSnap.exists()) {
+          return [normalizeDoc('content', docSnap.id, docSnap.data())];
+        }
+        return docKey === 'settings' ? initialContent : [];
+      } catch (err) {
+        notifyQuotaIfNeeded(err);
+        return docKey === 'settings' ? initialContent : [];
+      }
+    }
+    try {
+      const snap = await getDocs(collection(db, 'content'));
+      const rows = snap.docs.map((d) => normalizeDoc('content', d.id, d.data()));
+      return rows.length > 0 ? rows : initialContent;
+    } catch {
+      return initialContent;
+    }
+  }
+
+  if (table === 'orders') {
+    const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
+    if (idFilter) {
+      const orderId = decodeURIComponent(idFilter.rawVal);
+      try {
+        const docSnap = await getDoc(doc(db, 'orders', orderId));
+        if (docSnap.exists()) {
+          return [normalizeDoc('orders', docSnap.id, docSnap.data())];
+        }
+        return [];
+      } catch (err) {
+        notifyQuotaIfNeeded(err);
+        return [];
+      }
+    }
+
+    const userFilter = filters.find((f) => f.col === 'user_id' && f.op === 'eq');
+    if (userFilter) {
+      const targetUid = decodeURIComponent(userFilter.rawVal);
+      if (!auth.currentUser || auth.currentUser.uid !== targetUid) {
+        // Local/Telegram fallback sessions use localStorage orders instead of triggering Firestore permission-denied
+        return [];
+      }
+      try {
+        const q = query(collection(db, 'orders'), where('user_id', '==', targetUid));
+        const snap = await getDocs(q);
+        return snap.docs.map((d) => normalizeDoc('orders', d.id, d.data()));
+      } catch (err) {
+        notifyQuotaIfNeeded(err);
+        return [];
+      }
+    }
+
+    // Admin list all orders
+    if (!auth.currentUser) {
+      return [];
+    }
+    try {
+      const snap = await getDocs(collection(db, 'orders'));
+      return snap.docs.map((d) => normalizeDoc('orders', d.id, d.data()));
+    } catch (err) {
+      notifyQuotaIfNeeded(err);
+      if (!isPermissionError(err)) {
+        console.warn('Firestore orders read note:', err);
+      }
+      return [];
+    }
+  }
+
+  if (table === 'reviews') {
+    const prodFilter = filters.find((f) => (f.col === 'product_id' || f.col === 'productId') && f.op === 'eq');
+    try {
+      const snap = prodFilter
+        ? await getDocs(query(collection(db, 'reviews'), where('productId', '==', decodeURIComponent(prodFilter.rawVal))))
+        : await getDocs(collection(db, 'reviews'));
+      return snap.docs.map((d) => normalizeDoc('reviews', d.id, d.data()));
+    } catch (err) {
+      notifyQuotaIfNeeded(err);
+      return getStorage('reviews', []);
+    }
+  }
+
+  if (table === 'blog') {
+    const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
+    if (idFilter) {
+      const postId = decodeURIComponent(idFilter.rawVal);
+      try {
+        const docSnap = await getDoc(doc(db, 'blog', postId));
+        if (docSnap.exists()) {
+          return [normalizeDoc('blog', docSnap.id, docSnap.data())];
+        }
+        return [];
+      } catch {
+        return [];
+      }
+    }
+    try {
+      const snap = await getDocs(collection(db, 'blog'));
+      return snap.docs.map((d) => normalizeDoc('blog', d.id, d.data()));
+    } catch (err) {
+      notifyQuotaIfNeeded(err);
+      return initialBlog;
+    }
+  }
+
+  if (table === 'user_profiles') {
+    const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
+    if (idFilter) {
+      const targetUid = decodeURIComponent(idFilter.rawVal);
+      if (auth.currentUser && auth.currentUser.uid === targetUid) {
+        try {
+          const docSnap = await getDoc(doc(db, 'user_profiles', targetUid));
+          if (docSnap.exists()) {
+            return [normalizeDoc('user_profiles', docSnap.id, docSnap.data())];
+          }
+        } catch (err) {
+          notifyQuotaIfNeeded(err);
+        }
+      }
+      const localProfiles = getStorage<any[]>('user_profiles', []);
+      return localProfiles.filter((p) => String(p.id) === targetUid);
+    }
+    return getStorage('user_profiles', []);
+  }
+
+  try {
+    const snap = await getDocs(collection(db, table));
+    return snap.docs.map((d) => normalizeDoc(table, d.id, d.data()));
+  } catch {
+    return getStorage(table, []);
+  }
+}
+
+// ==================== PostgREST Filter Evaluator ====================
+
 function matchesCondition(item: any, col: string, op: string, rawVal: string): boolean {
   const val = decodeURIComponent(rawVal || '');
   const itemVal = item[col];
 
+  if (op === 'not') {
+    const dotIdx = rawVal.indexOf('.');
+    if (dotIdx > 0) {
+      const subOp = rawVal.slice(0, dotIdx);
+      const subVal = rawVal.slice(dotIdx + 1);
+      return !matchesCondition(item, col, subOp, subVal);
+    }
+    return true;
+  }
+
   switch (op) {
+    case 'is': {
+      const lower = val.toLowerCase();
+      if (lower === 'null') return itemVal === null || itemVal === undefined || itemVal === '';
+      if (lower === 'true') return itemVal === true;
+      if (lower === 'false') return itemVal === false;
+      return itemVal === val;
+    }
     case 'eq':
       return String(itemVal ?? '') === val;
     case 'neq':
@@ -111,9 +610,10 @@ function matchesCondition(item: any, col: string, op: string, rawVal: string): b
       return String(itemVal ?? '').toLowerCase().includes(cleanVal);
     }
     case 'in': {
-      // format: (val1,val2,...)
       const cleaned = val.replace(/^\(/, '').replace(/\)$/, '');
-      const parts = cleaned.split(',').map(s => s.trim());
+      const parts = cleaned
+        .split(',')
+        .map((s) => s.trim().replace(/^["']|["']$/g, ''));
       return parts.includes(String(itemVal ?? ''));
     }
     default:
@@ -121,144 +621,578 @@ function matchesCondition(item: any, col: string, op: string, rawVal: string): b
   }
 }
 
-// Filter engine for PostgREST URLs
-function executeQuery(table: string, url: URL, method: string, bodyJson?: any, headers?: Headers): {
+function parseQueryFilters(url: URL) {
+  const simpleFilters: Array<{ col: string; op: string; rawVal: string }> = [];
+  const orGroups: string[] = [];
+
+  url.searchParams.forEach((paramVal, col) => {
+    if (['select', 'order', 'limit', 'offset', 'apikey'].includes(col)) return;
+    if (col === 'or') {
+      orGroups.push(paramVal);
+      return;
+    }
+    const dotIdx = paramVal.indexOf('.');
+    if (dotIdx > 0) {
+      simpleFilters.push({
+        col,
+        op: paramVal.slice(0, dotIdx),
+        rawVal: paramVal.slice(dotIdx + 1),
+      });
+    }
+  });
+
+  return { simpleFilters, orGroups };
+}
+
+function applyOrGroup(items: any[], paramVal: string): any[] {
+  const cleaned = paramVal.replace(/^\(/, '').replace(/\)$/, '');
+  const orParts = cleaned.split(',');
+  return items.filter((it) =>
+    orParts.some((part) => {
+      const firstDot = part.indexOf('.');
+      const secondDot = part.indexOf('.', firstDot + 1);
+      if (firstDot > 0 && secondDot > firstDot) {
+        const c = part.slice(0, firstDot);
+        const op = part.slice(firstDot + 1, secondDot);
+        const v = part.slice(secondDot + 1);
+        return matchesCondition(it, c, op, v);
+      }
+      return false;
+    })
+  );
+}
+
+// ==================== Async Firestore Query Engine ====================
+
+async function executeFirestoreQuery(
+  table: string,
+  url: URL,
+  method: string,
+  bodyJson?: any,
+  headers?: Headers
+): Promise<{
   data: any;
   status: number;
   totalCount: number;
   start: number;
   end: number;
   isSingle: boolean;
-} {
-  let items = [...getTableData(table)];
+}> {
   const isSingle = headers?.get('accept')?.includes('application/vnd.pgrst.object+json') ?? false;
+  const { simpleFilters, orGroups } = parseQueryFilters(url);
 
-  // 1. DELETE
+  // ---------- DELETE ----------
   if (method === 'DELETE') {
-    const toKeep: any[] = [];
-    url.searchParams.forEach((paramVal, col) => {
-      if (['select', 'order', 'limit', 'offset', 'apikey'].includes(col)) return;
-      const dotIdx = paramVal.indexOf('.');
-      if (dotIdx > 0) {
-        const op = paramVal.slice(0, dotIdx);
-        const rawVal = paramVal.slice(dotIdx + 1);
-        items = items.filter(it => !matchesCondition(it, col, op, rawVal));
-      }
-    });
-    saveTableData(table, items);
-    return { data: [], status: 200, totalCount: 0, start: 0, end: 0, isSingle: false };
-  }
-
-  // 2. POST (Insert)
-  if (method === 'POST') {
-    const newItems = Array.isArray(bodyJson) ? bodyJson : [bodyJson || {}];
-    const inserted = newItems.map((it, idx) => {
-      const id = it.id || `item_${Date.now()}_${idx}`;
-      const itemToInsert = { ...it, id, created_at: it.created_at || new Date().toISOString() };
+    try {
       if (table === 'products') {
-        const rawImg = itemToInsert.image_url || itemToInsert.image || '';
-        const resolvedImg = rawImg || getCuratedFallback(itemToInsert.name || '', itemToInsert.type || 'auto', itemToInsert.category || '', id);
-        itemToInsert.image = resolvedImg;
-        itemToInsert.image_url = resolvedImg;
-      }
-      return itemToInsert;
-    });
-    items.unshift(...inserted);
-    saveTableData(table, items);
-    return { data: isSingle ? inserted[0] : inserted, status: 201, totalCount: inserted.length, start: 0, end: inserted.length, isSingle };
-  }
+        const eqId = simpleFilters.find((f) => f.col === 'id' && f.op === 'eq');
+        const inIds = simpleFilters.find((f) => f.col === 'id' && f.op === 'in');
+        const targetIds: string[] = [];
 
-  // 3. PATCH / PUT (Update/Upsert)
-  if (method === 'PATCH' || method === 'PUT') {
-    const updates = bodyJson || {};
-    let updatedCount = 0;
-    const filterCols: Array<{ col: string; op: string; rawVal: string }> = [];
-
-    url.searchParams.forEach((paramVal, col) => {
-      if (['select', 'order', 'limit', 'offset', 'apikey'].includes(col)) return;
-      const dotIdx = paramVal.indexOf('.');
-      if (dotIdx > 0) {
-        filterCols.push({ col, op: paramVal.slice(0, dotIdx), rawVal: paramVal.slice(dotIdx + 1) });
-      }
-    });
-
-    items = items.map(it => {
-      const match = filterCols.length === 0 || filterCols.every(f => matchesCondition(it, f.col, f.op, f.rawVal));
-      if (match) {
-        updatedCount++;
-        const updated = { ...it, ...updates, updated_at: new Date().toISOString() };
-        if (table === 'products') {
-          if (updates.image && !updates.image_url) updated.image_url = updates.image;
-          if (updates.image_url && !updates.image) updated.image = updates.image_url;
+        if (eqId) {
+          targetIds.push(decodeURIComponent(eqId.rawVal));
+        } else if (inIds) {
+          const cleaned = decodeURIComponent(inIds.rawVal).replace(/^\(/, '').replace(/\)$/, '');
+          targetIds.push(...cleaned.split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean));
+        } else {
+          // Filter-based deletion
+          const all = await loadAllProducts();
+          const matched = all.filter((it) => simpleFilters.every((f) => matchesCondition(it, f.col, f.op, f.rawVal)));
+          targetIds.push(...matched.map((m) => String(m.id)));
         }
-        return updated;
+
+        const CHUNK = 400;
+        for (let i = 0; i < targetIds.length; i += CHUNK) {
+          const batch = writeBatch(db);
+          targetIds.slice(i, i + CHUNK).forEach((id) => batch.delete(doc(db, 'products', id)));
+          await batch.commit();
+        }
+
+        if (memoryProducts) {
+          const deletedSet = new Set(targetIds);
+          memoryProducts = memoryProducts.filter((p) => !deletedSet.has(String(p.id)));
+          cachedCountValue = memoryProducts.length;
+          writeIdbCatalog(memoryProducts).catch(() => {});
+        } else {
+          cachedCountValue = null;
+        }
+        emitDbChange('products', memoryProducts || []);
+        return { data: [], status: 200, totalCount: 0, start: 0, end: 0, isSingle: false };
       }
-      return it;
-    });
 
-    if (updatedCount === 0 && (method === 'PUT' || updates.id || updates.key)) {
-      items.push({ id: updates.id || `item_${Date.now()}`, ...updates });
+      const eqId = simpleFilters.find((f) => f.col === 'id' && f.op === 'eq');
+      if (eqId) {
+        const docId = decodeURIComponent(eqId.rawVal);
+        await deleteDoc(doc(db, table, docId));
+        return { data: [{ id: docId }], status: 200, totalCount: 1, start: 0, end: 0, isSingle: false };
+      }
+      return { data: [], status: 200, totalCount: 0, start: 0, end: 0, isSingle: false };
+    } catch (err: any) {
+      notifyQuotaIfNeeded(err);
+      const errMsg = isPermissionError(err)
+        ? 'Немає прав на видалення. Увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).'
+        : err?.message || 'Помилка видалення в Firestore';
+      return {
+        data: { message: errMsg, code: isPermissionError(err) ? '42501' : 'FIRESTORE_ERR' },
+        status: isPermissionError(err) ? 403 : 400,
+        totalCount: 0,
+        start: 0,
+        end: 0,
+        isSingle: false,
+      };
     }
-
-    saveTableData(table, items);
-    return { data: isSingle ? updates : [updates], status: 200, totalCount: items.length, start: 0, end: items.length, isSingle };
   }
 
-  // 4. GET / HEAD: Filters
-  url.searchParams.forEach((paramVal, col) => {
-    if (['select', 'order', 'limit', 'offset', 'apikey'].includes(col)) return;
+  // ---------- POST (Insert / Upsert) ----------
+  if (method === 'POST') {
+    const preferHeader = headers?.get('prefer') || '';
+    const isUpsert = preferHeader.includes('resolution=merge-duplicates');
+    const newItems = Array.isArray(bodyJson) ? bodyJson : [bodyJson || {}];
 
-    if (col === 'or') {
-      // PostgREST or format: (cond1,cond2,...) e.g. (name.ilike.%foo%,brand.ilike.%foo%)
-      const cleaned = paramVal.replace(/^\(/, '').replace(/\)$/, '');
-      const orParts = cleaned.split(',');
-      items = items.filter(it => {
-        return orParts.some(part => {
-          const firstDot = part.indexOf('.');
-          const secondDot = part.indexOf('.', firstDot + 1);
-          if (firstDot > 0 && secondDot > firstDot) {
-            const c = part.slice(0, firstDot);
-            const op = part.slice(firstDot + 1, secondDot);
-            const v = part.slice(secondDot + 1);
-            return matchesCondition(it, c, op, v);
+    try {
+      if (table === 'products') {
+        const inserted: any[] = [];
+        const CHUNK = 400;
+        for (let i = 0; i < newItems.length; i += CHUNK) {
+          const slice = newItems.slice(i, i + CHUNK);
+          const batch = writeBatch(db);
+          const pendingDocs: Array<{ refId: string; rawPayload: any; normalized: any }> = [];
+
+          for (const raw of slice) {
+            const ref = raw.id ? doc(db, 'products', String(raw.id)) : doc(collection(db, 'products'));
+            const img = raw.image_url || raw.image || '';
+            const firestorePayload: Record<string, any> = {
+              name: String(raw.name || 'Товар'),
+              price: Number(raw.price || 0),
+              category: String(raw.category || 'Загальне'),
+              description: String(raw.description || ''),
+              image: img,
+              image_url: img,
+              stock: Number(raw.stock ?? 1),
+              type: raw.type === 'plumbing' ? 'plumbing' : 'auto',
+              brand: String(raw.brand || ''),
+              article: String(raw.article || ''),
+              created_at: serverTimestamp(),
+            };
+            if (raw.specs !== undefined) {
+              firestorePayload.specs = typeof raw.specs === 'string' ? raw.specs : JSON.stringify(raw.specs);
+            }
+            batch.set(ref, firestorePayload, isUpsert ? { merge: true } : undefined as any);
+            const normalized = normalizeDoc('products', ref.id, {
+              ...firestorePayload,
+              created_at: raw.created_at || new Date().toISOString(),
+            });
+            pendingDocs.push({ refId: ref.id, rawPayload: firestorePayload, normalized });
           }
-          return false;
-        });
-      });
-      return;
-    }
 
-    const dotIdx = paramVal.indexOf('.');
-    if (dotIdx > 0) {
-      const op = paramVal.slice(0, dotIdx);
-      const rawVal = paramVal.slice(dotIdx + 1);
-      items = items.filter(it => matchesCondition(it, col, op, rawVal));
-    }
-  });
+          await batch.commit();
+          inserted.push(...pendingDocs.map((p) => p.normalized));
+        }
 
-  // Ordering
-  const orderParam = url.searchParams.get('order');
-  if (orderParam) {
-    const [orderCol, direction] = orderParam.split('.');
-    const isDesc = direction === 'desc';
-    items.sort((a, b) => {
-      const valA = a[orderCol];
-      const valB = b[orderCol];
-      if (valA === valB) return 0;
-      if (valA === undefined || valA === null) return 1;
-      if (valB === undefined || valB === null) return -1;
-      if (typeof valA === 'number' && typeof valB === 'number') {
-        return isDesc ? valB - valA : valA - valB;
+        if (memoryProducts) {
+          const map = new Map(memoryProducts.map((p) => [String(p.id), p]));
+          inserted.forEach((p) => map.set(String(p.id), p));
+          memoryProducts = Array.from(map.values());
+          cachedCountValue = memoryProducts.length;
+          writeIdbCatalog(memoryProducts).catch(() => {});
+        } else {
+          cachedCountValue = null;
+        }
+        emitDbChange('products', inserted);
+        return {
+          data: isSingle ? inserted[0] : inserted,
+          status: 201,
+          totalCount: inserted.length,
+          start: 0,
+          end: inserted.length,
+          isSingle,
+        };
       }
-      return isDesc
-        ? String(valB).localeCompare(String(valA))
-        : String(valA).localeCompare(String(valB));
+
+      if (table === 'orders') {
+        const results: any[] = [];
+        for (const raw of newItems) {
+          const itemsStr = typeof raw.items === 'string' ? raw.items : JSON.stringify(raw.items || []);
+          const safeItemsStr = itemsStr.length >= 19900 ? itemsStr.slice(0, 19900) : itemsStr;
+          const firestorePayload: Record<string, any> = {
+            items: safeItemsStr,
+            total_price: Number(raw.total_price || 0),
+            phone: String(raw.phone || '').trim(),
+            delivery_address: String(raw.delivery_address || 'Самовивіз').slice(0, 1990),
+            status: 'pending',
+            user_id: auth.currentUser ? auth.currentUser.uid : null,
+            created_at: serverTimestamp(),
+          };
+          if (raw.customer_name) firestorePayload.customer_name = String(raw.customer_name);
+          if (raw.user_id && (!auth.currentUser || raw.user_id !== auth.currentUser.uid)) {
+            firestorePayload.app_user_id = String(raw.user_id);
+          }
+
+          const docRef = await addDoc(collection(db, 'orders'), firestorePayload);
+          const created = normalizeDoc('orders', docRef.id, {
+            ...firestorePayload,
+            created_at: new Date().toISOString(),
+          });
+          results.push(created);
+        }
+        emitDbChange('orders', results);
+        return {
+          data: isSingle ? results[0] : results,
+          status: 201,
+          totalCount: results.length,
+          start: 0,
+          end: results.length,
+          isSingle,
+        };
+      }
+
+      if (table === 'content') {
+        const results: any[] = [];
+        for (const raw of newItems) {
+          const docId = String(raw.key || raw.id || 'settings');
+          const dataToStore = raw.value && typeof raw.value === 'object' ? { ...raw.value } : { ...raw };
+          await setDoc(doc(db, 'content', docId), dataToStore, { merge: true });
+          const normalized = normalizeDoc('content', docId, dataToStore);
+          results.push(normalized);
+        }
+        emitDbChange('content', results);
+        return {
+          data: isSingle ? results[0] : results,
+          status: 201,
+          totalCount: results.length,
+          start: 0,
+          end: results.length,
+          isSingle,
+        };
+      }
+
+      if (table === 'blog') {
+        const results: any[] = [];
+        for (const raw of newItems) {
+          const img = raw.image_url || raw.image || '';
+          const readTime = raw.read_time || raw.readTime || '5 хв';
+          const payload = {
+            title: String(raw.title || ''),
+            excerpt: String(raw.excerpt || ''),
+            content: String(raw.content || ''),
+            author: String(raw.author || 'Адміністратор'),
+            category: String(raw.category || 'Поради'),
+            image: img,
+            image_url: img,
+            readTime,
+            read_time: readTime,
+            createdAt: serverTimestamp(),
+            created_at: raw.created_at || new Date().toISOString(),
+          };
+          const docRef = await addDoc(collection(db, 'blog'), payload);
+          results.push(normalizeDoc('blog', docRef.id, { ...payload, createdAt: new Date().toISOString() }));
+        }
+        emitDbChange('blog', results);
+        return {
+          data: isSingle ? results[0] : results,
+          status: 201,
+          totalCount: results.length,
+          start: 0,
+          end: results.length,
+          isSingle,
+        };
+      }
+
+      if (table === 'reviews') {
+        if (!auth.currentUser) {
+          return {
+            data: { message: 'Для додавання відгуку увійдіть через Google-акаунт.', code: '42501' },
+            status: 403,
+            totalCount: 0,
+            start: 0,
+            end: 0,
+            isSingle,
+          };
+        }
+        const results: any[] = [];
+        for (const raw of newItems) {
+          const payload = {
+            productId: String(raw.product_id || raw.productId || ''),
+            userId: auth.currentUser.uid,
+            userName: String(raw.user_name || raw.userName || auth.currentUser.displayName || 'Користувач'),
+            rating: Math.min(5, Math.max(1, Number(raw.rating || 5))),
+            comment: String(raw.comment || '').trim(),
+            createdAt: serverTimestamp(),
+          };
+          const docRef = await addDoc(collection(db, 'reviews'), payload);
+          results.push(normalizeDoc('reviews', docRef.id, { ...payload, createdAt: new Date().toISOString() }));
+        }
+        emitDbChange('reviews', results);
+        return {
+          data: isSingle ? results[0] : results,
+          status: 201,
+          totalCount: results.length,
+          start: 0,
+          end: results.length,
+          isSingle,
+        };
+      }
+
+      if (table === 'user_profiles') {
+        const results: any[] = [];
+        for (const raw of newItems) {
+          const uid = String(raw.id || auth.currentUser?.uid || '');
+          if (!uid) continue;
+
+          const profilePayload: Record<string, any> = {
+            ...raw,
+            id: uid,
+            fullName: raw.full_name ?? raw.fullName ?? '',
+            full_name: raw.full_name ?? raw.fullName ?? '',
+            savedAddresses: raw.saved_addresses ?? raw.savedAddresses ?? [],
+            saved_addresses: raw.saved_addresses ?? raw.savedAddresses ?? [],
+            updatedAt: new Date().toISOString(),
+          };
+
+          // Always store local copy so Telegram / local sessions also retain profile settings
+          const existing = getStorage<any[]>('user_profiles', []);
+          const idx = existing.findIndex((p) => String(p.id) === uid);
+          if (idx >= 0) existing[idx] = { ...existing[idx], ...profilePayload };
+          else existing.push(profilePayload);
+          setStorage('user_profiles', existing);
+
+          if (auth.currentUser && auth.currentUser.uid === uid) {
+            await setDoc(
+              doc(db, 'user_profiles', uid),
+              { ...profilePayload, updatedAt: serverTimestamp() },
+              { merge: true }
+            );
+          }
+          results.push(normalizeDoc('user_profiles', uid, profilePayload));
+        }
+        return {
+          data: isSingle ? results[0] : results,
+          status: 201,
+          totalCount: results.length,
+          start: 0,
+          end: results.length,
+          isSingle,
+        };
+      }
+
+      // Generic collection
+      const genericResults: any[] = [];
+      for (const raw of newItems) {
+        const docRef = raw.id
+          ? doc(db, table, String(raw.id))
+          : doc(collection(db, table));
+        await setDoc(docRef, { ...raw, created_at: serverTimestamp() }, isUpsert ? { merge: true } : undefined as any);
+        genericResults.push(normalizeDoc(table, docRef.id, raw));
+      }
+      return {
+        data: isSingle ? genericResults[0] : genericResults,
+        status: 201,
+        totalCount: genericResults.length,
+        start: 0,
+        end: genericResults.length,
+        isSingle,
+      };
+    } catch (err: any) {
+      notifyQuotaIfNeeded(err);
+      const errMsg = isPermissionError(err)
+        ? 'Доступ заборонено правилами Firestore. Для запису увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).'
+        : err?.message || 'Помилка запису в Firestore';
+      return {
+        data: { message: errMsg, code: isPermissionError(err) ? '42501' : 'FIRESTORE_ERR' },
+        status: isPermissionError(err) ? 403 : 400,
+        totalCount: 0,
+        start: 0,
+        end: 0,
+        isSingle,
+      };
+    }
+  }
+
+  // ---------- PATCH / PUT (Update / Upsert) ----------
+  if (method === 'PATCH' || method === 'PUT') {
+    const updates = { ...(bodyJson || {}) };
+    try {
+      if (table === 'products') {
+        const eqId = simpleFilters.find((f) => f.col === 'id' && f.op === 'eq');
+        const targetIds: string[] = [];
+        if (eqId) {
+          targetIds.push(decodeURIComponent(eqId.rawVal));
+        } else {
+          const all = await loadAllProducts();
+          const matched = all.filter((it) => simpleFilters.every((f) => matchesCondition(it, f.col, f.op, f.rawVal)));
+          targetIds.push(...matched.map((m) => String(m.id)));
+        }
+
+        const firestoreUpdates: Record<string, any> = { ...updates };
+        if (updates.image !== undefined || updates.image_url !== undefined) {
+          const img = updates.image_url ?? updates.image ?? '';
+          firestoreUpdates.image = img;
+          firestoreUpdates.image_url = img;
+        }
+        if (firestoreUpdates.price !== undefined) firestoreUpdates.price = Number(firestoreUpdates.price);
+        if (firestoreUpdates.stock !== undefined) firestoreUpdates.stock = Number(firestoreUpdates.stock);
+        firestoreUpdates.updated_at = serverTimestamp();
+
+        const updatedRows: any[] = [];
+        for (const id of targetIds) {
+          const ref = doc(db, 'products', id);
+          if (method === 'PUT') {
+            await setDoc(ref, firestoreUpdates, { merge: true });
+          } else {
+            await updateDoc(ref, firestoreUpdates);
+          }
+
+          if (memoryProducts) {
+            const idx = memoryProducts.findIndex((p) => String(p.id) === id);
+            if (idx >= 0) {
+              const merged = normalizeDoc('products', id, {
+                ...memoryProducts[idx],
+                ...firestoreUpdates,
+                updated_at: new Date().toISOString(),
+              });
+              memoryProducts[idx] = merged;
+              updatedRows.push(merged);
+            }
+          }
+        }
+
+        if (memoryProducts) {
+          writeIdbCatalog(memoryProducts).catch(() => {});
+        }
+        const resultRows = updatedRows.length > 0 ? updatedRows : [{ id: targetIds[0], ...updates }];
+        emitDbChange('products', resultRows);
+        return {
+          data: isSingle ? resultRows[0] : resultRows,
+          status: 200,
+          totalCount: resultRows.length,
+          start: 0,
+          end: resultRows.length,
+          isSingle,
+        };
+      }
+
+      if (table === 'content') {
+        const eqKey = simpleFilters.find((f) => (f.col === 'key' || f.col === 'id') && f.op === 'eq');
+        const docId = String(updates.key || updates.id || (eqKey ? decodeURIComponent(eqKey.rawVal) : 'settings'));
+        const dataToStore = updates.value && typeof updates.value === 'object' ? { ...updates.value } : { ...updates };
+        await setDoc(doc(db, 'content', docId), dataToStore, { merge: true });
+        const normalized = normalizeDoc('content', docId, dataToStore);
+        emitDbChange('content', [normalized]);
+        return {
+          data: isSingle ? normalized : [normalized],
+          status: 200,
+          totalCount: 1,
+          start: 0,
+          end: 1,
+          isSingle,
+        };
+      }
+
+      const eqId = simpleFilters.find((f) => f.col === 'id' && f.op === 'eq');
+      if (eqId) {
+        const id = decodeURIComponent(eqId.rawVal);
+        const firestoreUpdates: Record<string, any> = { ...updates };
+        if (table === 'blog') {
+          if (updates.image_url !== undefined || updates.image !== undefined) {
+            const img = updates.image_url ?? updates.image ?? '';
+            firestoreUpdates.image = img;
+            firestoreUpdates.image_url = img;
+          }
+          if (updates.read_time !== undefined || updates.readTime !== undefined) {
+            const rt = updates.read_time ?? updates.readTime;
+            firestoreUpdates.readTime = rt;
+            firestoreUpdates.read_time = rt;
+          }
+        }
+        await setDoc(doc(db, table, id), firestoreUpdates, { merge: true });
+        const normalized = normalizeDoc(table, id, firestoreUpdates);
+        emitDbChange(table, [normalized]);
+        return {
+          data: isSingle ? normalized : [normalized],
+          status: 200,
+          totalCount: 1,
+          start: 0,
+          end: 1,
+          isSingle,
+        };
+      }
+
+      return { data: isSingle ? updates : [updates], status: 200, totalCount: 1, start: 0, end: 1, isSingle };
+    } catch (err: any) {
+      notifyQuotaIfNeeded(err);
+      const errMsg = isPermissionError(err)
+        ? 'Доступ заборонено правилами Firestore. Для редагування увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).'
+        : err?.message || 'Помилка оновлення в Firestore';
+      return {
+        data: { message: errMsg, code: isPermissionError(err) ? '42501' : 'FIRESTORE_ERR' },
+        status: isPermissionError(err) ? 403 : 400,
+        totalCount: 0,
+        start: 0,
+        end: 0,
+        isSingle,
+      };
+    }
+  }
+
+  // ---------- GET / HEAD ----------
+  const isHeadOnly = method === 'HEAD';
+  const hasFilters = simpleFilters.length > 0 || orGroups.length > 0;
+
+  // Fast server-side count for head:true with no filters on products
+  if (table === 'products' && isHeadOnly && !hasFilters) {
+    try {
+      const totalCount = await getServerProductsCount();
+      return { data: [], status: 200, totalCount, start: 0, end: Math.max(0, totalCount - 1), isSingle: false };
+    } catch {
+      const fallbackTotal = memoryProducts?.length || initialProducts.length;
+      return { data: [], status: 200, totalCount: fallbackTotal, start: 0, end: Math.max(0, fallbackTotal - 1), isSingle: false };
+    }
+  }
+
+  let items = [...(await loadTableFromFirestore(table, simpleFilters))];
+
+  // Apply simple column filters
+  for (const f of simpleFilters) {
+    items = items.filter((it) => matchesCondition(it, f.col, f.op, f.rawVal));
+  }
+
+  // Apply OR groups
+  for (const orParam of orGroups) {
+    items = applyOrGroup(items, orParam);
+  }
+
+  // Ordering (supports multiple comma-separated order params or chained ?order=...&order=...)
+  const orderParams = url.searchParams.getAll('order');
+  if (orderParams.length > 0) {
+    const orderSpecs = orderParams
+      .flatMap((o) => o.split(','))
+      .map((part) => {
+        const [col, dir] = part.split('.');
+        return { col, isDesc: dir === 'desc' };
+      })
+      .filter((s) => s.col);
+
+    items.sort((a, b) => {
+      for (const spec of orderSpecs) {
+        const valA = a[spec.col];
+        const valB = b[spec.col];
+        if (valA === valB) continue;
+        if (valA === undefined || valA === null) return 1;
+        if (valB === undefined || valB === null) return -1;
+        let cmp = 0;
+        if (typeof valA === 'number' && typeof valB === 'number') {
+          cmp = valA - valB;
+        } else {
+          cmp = String(valA).localeCompare(String(valB));
+        }
+        if (cmp !== 0) return spec.isDesc ? -cmp : cmp;
+      }
+      return 0;
     });
   }
 
   const totalCount = items.length;
 
-  // Pagination / Ranges
   let start = 0;
   let end = Math.max(0, totalCount - 1);
 
@@ -281,50 +1215,62 @@ function executeQuery(table: string, url: URL, method: string, bodyJson?: any, h
   if (isSingle) {
     if (items.length > 0) {
       return { data: items[0], status: 200, totalCount, start, end, isSingle: true };
-    } else {
-      return {
-        data: { code: 'PGRST116', details: 'The result contains 0 rows', message: 'JSON object requested, multiple (or no) rows returned' },
-        status: 406,
-        totalCount: 0,
-        start: 0,
-        end: 0,
-        isSingle: true
-      };
     }
+    return {
+      data: {
+        code: 'PGRST116',
+        details: 'The result contains 0 rows',
+        message: 'JSON object requested, multiple (or no) rows returned',
+      },
+      status: 406,
+      totalCount: 0,
+      start: 0,
+      end: 0,
+      isSingle: true,
+    };
   }
 
   return {
-    data: method === 'HEAD' ? [] : sliced,
+    data: isHeadOnly ? [] : sliced,
     status: rangeHeader ? 206 : 200,
     totalCount,
     start,
     end,
-    isSingle: false
+    isSingle: false,
   };
 }
 
-// Resilient Custom Fetch Handler
+// ==================== Custom Fetch Bridge ====================
+
+const hasCustomSupabaseConfig = () => {
+  if (typeof window === 'undefined') return false;
+  const customUrl = localStorage.getItem('supabase_url')?.trim();
+  return Boolean(customUrl && !customUrl.includes('qllpxployhzizlicxbss'));
+};
+
 export async function customSupabaseFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const urlStr = typeof input === 'string' ? input : input instanceof Request ? input.url : input?.toString?.() || '';
   const method = (init?.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
   const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
 
-  // Always try live fetch to Supabase first!
-  try {
-    const fetchFn = typeof window !== 'undefined' ? window.fetch : (globalThis as any).fetch;
-    if (typeof fetchFn === 'function') {
-      const response = await fetchFn(input, init);
-      return response;
+  // Only attempt direct external Supabase HTTP if the user explicitly configured a custom live Supabase URL
+  if (hasCustomSupabaseConfig()) {
+    try {
+      const fetchFn = typeof window !== 'undefined' ? window.fetch : (globalThis as any).fetch;
+      if (typeof fetchFn === 'function') {
+        const response = await fetchFn(input, init);
+        if (response.ok || response.status === 406) {
+          return response;
+        }
+      }
+    } catch (netErr) {
+      console.warn('Custom Supabase fetch failed, falling back to Firestore:', netErr);
     }
-  } catch (netErr) {
-    console.warn('Direct Supabase fetch failed, using fallback:', netErr);
-    // Proceed to mock fallback below
   }
 
   try {
     const url = new URL(urlStr, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
 
-    // Handle PostgREST database queries
     if (url.pathname.includes('/rest/v1/')) {
       const pathAfterRest = url.pathname.slice(url.pathname.indexOf('/rest/v1/') + 9);
       const tableName = pathAfterRest.split('/')[0].split('?')[0];
@@ -336,7 +1282,7 @@ export async function customSupabaseFetch(input: RequestInfo | URL, init?: Reque
         } catch {}
       }
 
-      const res = executeQuery(tableName, url, method, bodyJson, headers);
+      const res = await executeFirestoreQuery(tableName, url, method, bodyJson, headers);
 
       const respHeaders = new Headers();
       respHeaders.set('Content-Type', 'application/json');
@@ -347,61 +1293,58 @@ export async function customSupabaseFetch(input: RequestInfo | URL, init?: Reque
 
       return new Response(JSON.stringify(res.data), {
         status: res.status,
-        headers: respHeaders
+        headers: respHeaders,
       });
     }
 
-    // Handle Auth endpoints smoothly
     if (url.pathname.includes('/auth/v1/')) {
       if (url.pathname.includes('/user')) {
-        return new Response(JSON.stringify({ id: 'guest', email: 'guest@example.com' }), {
+        return new Response(JSON.stringify({ id: auth.currentUser?.uid || 'guest', email: auth.currentUser?.email || 'guest@example.com' }), {
           status: 200,
-          headers: { 'Content-Type': 'application/json' }
+          headers: { 'Content-Type': 'application/json' },
         });
       }
       return new Response(JSON.stringify({ session: null, user: null }), {
         status: 200,
-        headers: { 'Content-Type': 'application/json' }
+        headers: { 'Content-Type': 'application/json' },
       });
     }
 
-    // Default safe fallback response
     return new Response(JSON.stringify([]), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' }
+      headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' },
     });
   } catch (err) {
-    // Under no circumstances allow an unhandled network rejection to escape
+    console.error('Database bridge error:', err);
     return new Response(JSON.stringify([]), {
       status: 200,
-      headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' }
+      headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' },
     });
   }
 }
 
-// Supabase client instance configuration
+// Local endpoint placeholder used only as base URL for supabase-js PostgREST query builder
 const configuredUrl =
   (typeof window !== 'undefined' && localStorage.getItem('supabase_url')) ||
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_URL) ||
-  'https://qllpxployhzizlicxbss.supabase.co';
+  'https://firestore-bridge.autoplumb.local';
 
 const configuredKey =
   (typeof window !== 'undefined' && localStorage.getItem('supabase_key')) ||
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InFsbHB4cGxveWh6aXpsaWN4YnNzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzg2MDYxNTIsImV4cCI6MjA5NDE4MjE1Mn0.DvlD5gCVPaTdg64ibGcIucsCjLJiIUk4PMNFxSqECiM';
+  'firestore-bridge-anon-key';
 
 export const supabase = createClient(configuredUrl, configuredKey, {
   auth: {
     persistSession: true,
     autoRefreshToken: false,
-    detectSessionInUrl: false
+    detectSessionInUrl: false,
   },
   global: {
-    fetch: customSupabaseFetch
-  }
+    fetch: customSupabaseFetch,
+  },
 });
 
-// Resilient mock realtime channels to prevent failed websocket connections
+// ==================== Real-time Channels backed by Firestore onSnapshot ====================
+
 const activeChannels = new Map<string, any>();
 
 supabase.channel = (name: string, _opts?: any): any => {
@@ -409,18 +1352,19 @@ supabase.channel = (name: string, _opts?: any): any => {
     return activeChannels.get(name);
   }
 
-  const channelSubscribers: Array<{ event: string; table: string; callback: (payload: any) => void }> = [];
+  const channelSubscribers: Array<{ event: string; table: string; filter?: string; callback: (payload: any) => void }> = [];
+  const firestoreUnsubs: Array<() => void> = [];
 
-  const listener = (e: any) => {
+  const localListener = (e: any) => {
     const detail = (e as CustomEvent)?.detail;
     if (detail && detail.table) {
-      channelSubscribers.forEach(sub => {
+      channelSubscribers.forEach((sub) => {
         if (!sub.table || sub.table === detail.table) {
           sub.callback({
-            new: detail.data?.[0] || detail.data,
+            new: Array.isArray(detail.data) ? detail.data[0] : detail.data,
             old: null,
             eventType: 'UPDATE',
-            table: detail.table
+            table: detail.table,
           });
         }
       });
@@ -428,38 +1372,137 @@ supabase.channel = (name: string, _opts?: any): any => {
   };
 
   if (typeof window !== 'undefined') {
-    window.addEventListener('autoplumb_db_change', listener);
+    window.addEventListener('autoplumb_db_change', localListener);
   }
 
-  const mockChannel = {
+  const setupFirestoreSubscriptions = () => {
+    channelSubscribers.forEach((sub) => {
+      if (sub.table === 'content' && sub.filter === 'key=eq.settings') {
+        const unsub = onSnapshot(
+          doc(db, 'content', 'settings'),
+          (snap) => {
+            if (snap.exists()) {
+              sub.callback({
+                new: normalizeDoc('content', snap.id, snap.data()),
+                old: null,
+                eventType: 'UPDATE',
+                table: 'content',
+              });
+            }
+          },
+          (err) => {
+            notifyQuotaIfNeeded(err);
+          }
+        );
+        firestoreUnsubs.push(unsub);
+      } else if (sub.table === 'orders' && sub.filter?.startsWith('id=eq.')) {
+        const orderId = sub.filter.slice(6);
+        const unsub = onSnapshot(
+          doc(db, 'orders', orderId),
+          (snap) => {
+            if (snap.exists()) {
+              sub.callback({
+                new: normalizeDoc('orders', snap.id, snap.data()),
+                old: null,
+                eventType: 'UPDATE',
+                table: 'orders',
+              });
+            }
+          },
+          () => {}
+        );
+        firestoreUnsubs.push(unsub);
+      } else if (sub.table === 'reviews' && sub.filter?.startsWith('product_id=eq.')) {
+        const productId = sub.filter.slice(14);
+        const q = query(collection(db, 'reviews'), where('productId', '==', productId));
+        let isInitial = true;
+        const unsub = onSnapshot(
+          q,
+          (snap) => {
+            if (isInitial) {
+              isInitial = false;
+              return;
+            }
+            sub.callback({
+              new: snap.docs[0] ? normalizeDoc('reviews', snap.docs[0].id, snap.docs[0].data()) : null,
+              old: null,
+              eventType: 'UPDATE',
+              table: 'reviews',
+            });
+          },
+          () => {}
+        );
+        firestoreUnsubs.push(unsub);
+      } else if (sub.table === 'orders' && sub.event === 'INSERT' && auth.currentUser) {
+        let isInitial = true;
+        const unsub = onSnapshot(
+          collection(db, 'orders'),
+          (snap) => {
+            if (isInitial) {
+              isInitial = false;
+              return;
+            }
+            snap.docChanges().forEach((change) => {
+              if (change.type === 'added') {
+                sub.callback({
+                  new: normalizeDoc('orders', change.doc.id, change.doc.data()),
+                  old: null,
+                  eventType: 'INSERT',
+                  table: 'orders',
+                });
+              }
+            });
+          },
+          () => {}
+        );
+        firestoreUnsubs.push(unsub);
+      }
+    });
+  };
+
+  const firestoreChannel = {
     name,
     on: (_type: string, filter: any, callback?: (payload: any) => void) => {
       if (callback) {
         channelSubscribers.push({
           event: filter?.event || '*',
           table: filter?.table || '',
-          callback
+          filter: filter?.filter,
+          callback,
         });
       }
-      return mockChannel;
+      return firestoreChannel;
     },
     subscribe: (callback?: (status: string, err?: any) => void) => {
-      if (callback) {
-        setTimeout(() => callback('SUBSCRIBED'), 10);
+      try {
+        setupFirestoreSubscriptions();
+        if (callback) {
+          setTimeout(() => callback('SUBSCRIBED'), 10);
+        }
+      } catch (err) {
+        if (callback) {
+          setTimeout(() => callback('CHANNEL_ERROR', err), 10);
+        }
       }
-      return mockChannel;
+      return firestoreChannel;
     },
     unsubscribe: () => {
       if (typeof window !== 'undefined') {
-        window.removeEventListener('autoplumb_db_change', listener);
+        window.removeEventListener('autoplumb_db_change', localListener);
       }
+      firestoreUnsubs.forEach((fn) => {
+        try {
+          fn();
+        } catch {}
+      });
+      firestoreUnsubs.length = 0;
       activeChannels.delete(name);
       return Promise.resolve('ok');
-    }
+    },
   };
 
-  activeChannels.set(name, mockChannel);
-  return mockChannel as any;
+  activeChannels.set(name, firestoreChannel);
+  return firestoreChannel as any;
 };
 
 supabase.removeChannel = (channel: any): any => {

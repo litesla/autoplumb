@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ShoppingCart, Check, Package } from 'lucide-react';
+import { ShoppingCart, Check, Package, Heart } from 'lucide-react';
 import { Product, triggerFlyToCart } from '../lib/utils';
 import { useCart } from '../context/CartContext';
+import { useWishlist } from '../context/WishlistContext';
 import { useNavigate } from 'react-router-dom';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
 import { triggerHaptic } from '../lib/telegram';
@@ -11,8 +12,9 @@ interface ProductCardProps {
   showButtons?: boolean;
 }
 
-export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons = true }) => {
+export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const { addItem } = useCart();
+  const { isInWishlist, toggleWishlist } = useWishlist();
   const navigate = useNavigate();
   const initialImage = getSanitizedProductImage(product);
   const [currentImg, setCurrentImg] = useState(initialImage);
@@ -20,7 +22,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
   const [isAdded, setIsAdded] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
 
-  // Sync state if product changes
+  const wishlisted = isInWishlist(product.id);
+
   React.useEffect(() => {
     setCurrentImg(getSanitizedProductImage(product));
     setHasFailed(false);
@@ -41,15 +44,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
     triggerFlyToCart(currentImg, e);
     addItem({ ...product, image: currentImg });
     setIsAdded(true);
-    setTimeout(() => setIsAdded(false), 1600);
+    setTimeout(() => setIsAdded(false), 1400);
+  };
+
+  const handleToggleWishlist = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    triggerHaptic('selection');
+    toggleWishlist({ ...product, image: currentImg });
   };
 
   const handleImageError = () => {
     const nameLower = (product.name || '').toLowerCase();
     const isWasher = nameLower.includes('шайб') || nameLower.includes('гравер') || nameLower.includes('гровер');
-    const localSafe = isWasher 
-      ? '/images/washers_clean.jpg' 
-      : (product.type === 'plumbing' ? '/images/plumbing_valve_clean.jpg' : '/images/auto_bolts_clean.jpg');
+    const localSafe = isWasher
+      ? '/images/washers_clean.jpg'
+      : product.type === 'plumbing'
+      ? '/images/plumbing_valve_clean.jpg'
+      : '/images/auto_bolts_clean.jpg';
 
     if (!hasFailed) {
       setHasFailed(true);
@@ -59,27 +71,23 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
       } else {
         setCurrentImg(localSafe);
       }
-    } else {
-      if (currentImg !== localSafe) {
-        setCurrentImg(localSafe);
-      }
+    } else if (currentImg !== localSafe) {
+      setCurrentImg(localSafe);
     }
   };
 
-  const isInStock = (product.stock === undefined || product.stock > 0);
-
   return (
-    <div 
+    <article
       onClick={handleCardClick}
-      className="group bg-white dark:bg-zinc-900 rounded-xl border border-slate-200/80 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 hover:shadow-lg hover:-translate-y-1 transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] h-full flex flex-col cursor-pointer overflow-hidden relative"
+      className="group bg-white dark:bg-[#181b22] rounded-2xl p-2.5 sm:p-3.5 h-full flex flex-col cursor-pointer transition-shadow duration-200 hover:shadow-[0_8px_24px_-8px_rgba(15,23,42,0.09)] relative"
     >
-      {/* Product Image Container */}
-      <div className="aspect-square bg-slate-50 dark:bg-zinc-800/50 relative overflow-hidden flex items-center justify-center p-3 border-b border-slate-100 dark:border-zinc-800/60">
+      {/* Photo Stage */}
+      <div className="aspect-square bg-[#f7f8fa] dark:bg-[#1f232c] rounded-xl relative overflow-hidden flex items-center justify-center p-3 mb-2.5">
         {currentImg ? (
           <img
             src={currentImg}
             alt={product.name}
-            className={`w-full h-full object-contain transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 ${
+            className={`w-full h-full object-contain transition-all duration-300 group-hover:scale-105 ${
               imgLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
             }`}
             loading="lazy"
@@ -88,73 +96,59 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product, showButtons =
             onError={handleImageError}
           />
         ) : (
-          <div className="flex flex-col items-center justify-center text-slate-300 dark:text-zinc-600 gap-1">
-            <Package size={36} strokeWidth={1.5} />
-            <span className="text-[11px]">Фото деталі</span>
-          </div>
+          <Package size={30} strokeWidth={1.5} className="text-slate-300 dark:text-zinc-600" />
         )}
-      </div>
-      
-      {/* Product Body */}
-      <div className="p-3.5 sm:p-4 flex flex-col flex-1 justify-between gap-2.5">
-        <div>
-          {/* Metadata line: Unboxed text with dot separators */}
-          <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400 mb-1.5 font-medium">
-            <div className="flex items-center gap-1.5 truncate">
-              {product.brand && <span className="font-semibold text-slate-700 dark:text-zinc-300 uppercase tracking-wider">{product.brand}</span>}
-              {product.brand && product.article && <span aria-hidden="true">·</span>}
-              {product.article && <span className="tabular-nums">Арт. {product.article}</span>}
-            </div>
-            
-            {isInStock ? (
-              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
-                <Check size={12} strokeWidth={2.5} />
-                <span>В наявності</span>
-              </span>
-            ) : (
-              <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0">
-                Під замовлення
-              </span>
-            )}
-          </div>
 
-          {/* Product Title */}
-          <h3 className="text-sm font-semibold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 leading-snug">
+        <button
+          type="button"
+          onClick={handleToggleWishlist}
+          aria-label={wishlisted ? 'Видалити з вибраного' : 'У вибране'}
+          className={`absolute top-1.5 right-1.5 w-8 h-8 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
+            wishlisted
+              ? 'text-rose-500 bg-white/90 dark:bg-[#181b22]/90 opacity-100'
+              : 'text-slate-400 hover:text-rose-500 bg-white/75 dark:bg-[#181b22]/75 md:opacity-0 md:group-hover:opacity-100'
+          }`}
+        >
+          <Heart size={15} className={wishlisted ? 'fill-rose-500 text-rose-500' : ''} />
+        </button>
+      </div>
+
+      {/* Product Info */}
+      <div className="flex flex-col flex-1 justify-between gap-2">
+        <div>
+          <h3 className="text-xs sm:text-[13px] font-medium text-slate-800 dark:text-zinc-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 leading-snug min-h-[2.2rem]">
             {product.name}
           </h3>
+          {(product.brand || product.article) && (
+            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500 mt-1 truncate">
+              {product.brand && <span className="truncate">{product.brand}</span>}
+              {product.brand && product.article && <span>·</span>}
+              {product.article && <span className="font-mono text-[10px] truncate">{product.article}</span>}
+            </div>
+          )}
         </div>
 
-        {/* Pricing and Action row */}
-        <div className="pt-2 border-t border-slate-100 dark:border-zinc-800/80 flex items-center justify-between gap-2 mt-auto">
-          <div>
-            <div className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tabular-nums tracking-tight">
-              {product.price.toLocaleString('uk-UA')} <span className="text-xs font-normal text-slate-500 dark:text-zinc-400">грн</span>
-            </div>
+        {/* Calm Price & Cart Row */}
+        <div className="flex items-center justify-between gap-2 pt-1 mt-auto">
+          <div className="text-sm sm:text-base font-display font-bold text-slate-900 dark:text-white tabular-nums">
+            {product.price.toLocaleString('uk-UA')} ₴
           </div>
-          
-          <button 
+
+          <button
+            type="button"
             onClick={handleAddToCart}
             aria-label="Додати в кошик"
-            className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-sm active:scale-95 ${
-              isAdded 
-                ? 'bg-emerald-600 text-white' 
-                : 'bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white'
+            className={`min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+              isAdded
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-[#222631] dark:text-zinc-200 dark:hover:bg-white dark:hover:text-slate-900 text-slate-800'
             }`}
           >
-            {isAdded ? (
-              <>
-                <Check size={14} strokeWidth={2.5} />
-                <span>Додано</span>
-              </>
-            ) : (
-              <>
-                <ShoppingCart size={14} />
-                <span>Купити</span>
-              </>
-            )}
+            {isAdded ? <Check size={15} /> : <ShoppingCart size={15} />}
+            <span className="hidden sm:inline">{isAdded ? 'Додано' : 'Купити'}</span>
           </button>
         </div>
       </div>
-    </div>
+    </article>
   );
 };

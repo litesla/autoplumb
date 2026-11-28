@@ -6,6 +6,8 @@ import {
   signOut as firebaseSignOut 
 } from 'firebase/auth';
 import { supabase } from '../lib/supabaseClient';
+import { getTelegramUser, isRunningInTelegram } from '../lib/telegram';
+import { TelegramUser } from '../types/telegram';
 
 export interface AppUser {
   uid: string;
@@ -15,6 +17,9 @@ export interface AppUser {
   phoneNumber?: string | null;
   emailVerified?: boolean;
   role?: 'admin' | 'customer';
+  telegramId?: number;
+  telegramUsername?: string;
+  authProvider?: 'email' | 'google' | 'telegram' | 'demo';
 }
 
 interface StoredUserAccount {
@@ -337,13 +342,72 @@ export const authService = {
     return appUser;
   },
 
+  async loginWithTelegram(customTgUser?: Partial<TelegramUser>): Promise<AppUser> {
+    const detected = getTelegramUser();
+    const effective: Partial<TelegramUser> = customTgUser || detected || {};
+
+    const id = effective.id || Math.floor(100000000 + Math.random() * 900000000);
+    const username = (effective.username || '').replace(/^@/, '').trim();
+    const firstName = effective.first_name || 'Користувач';
+    const lastName = effective.last_name || '';
+    const fullName = [firstName, lastName].filter(Boolean).join(' ') || (username ? `@${username}` : 'Користувач Telegram');
+    const photo = effective.photo_url || null;
+
+    const cleanUsername = username.toLowerCase();
+    const isAdmin = cleanUsername === 'vajopyrto' || 
+                    cleanUsername === 'autoplumb_admin' || 
+                    ADMIN_EMAILS.some(e => e.toLowerCase().includes(cleanUsername) && cleanUsername.length > 3);
+
+    const uid = isAdmin ? 'admin_vajopyrto_master' : `tg_${id}`;
+    const email = username ? `${cleanUsername}@t.me` : `tg_${id}@telegram.user`;
+    const role: 'admin' | 'customer' = isAdmin ? 'admin' : 'customer';
+
+    const appUser: AppUser = {
+      uid,
+      email,
+      displayName: fullName,
+      photoURL: photo,
+      emailVerified: true,
+      role,
+      telegramId: id,
+      telegramUsername: username || undefined,
+      authProvider: 'telegram'
+    };
+
+    await this.syncProfile(appUser, fullName);
+    this.setCurrentUser(appUser);
+    return appUser;
+  },
+
+  async loginWithTelegramUsername(username: string, displayName?: string): Promise<AppUser> {
+    const clean = username.replace(/^@/, '').trim();
+    if (!clean) {
+      throw new Error('Введіть Telegram username або номер');
+    }
+
+    // Generate stable ID from username string
+    let hash = 0;
+    for (let i = 0; i < clean.length; i++) {
+      hash = ((hash << 5) - hash) + clean.charCodeAt(i);
+      hash |= 0;
+    }
+    const pseudoId = Math.abs(hash) + 10000000;
+
+    return this.loginWithTelegram({
+      id: pseudoId,
+      username: clean,
+      first_name: displayName?.trim() || clean
+    });
+  },
+
   async loginAsAdmin(): Promise<AppUser> {
     const adminUser: AppUser = {
       uid: 'admin_vajopyrto_master',
       email: 'vajopyrto@gmail.com',
       displayName: 'Головний Адміністратор (vajopyrto)',
       photoURL: null,
-      role: 'admin'
+      role: 'admin',
+      authProvider: 'demo'
     };
     await this.syncProfile(adminUser, 'Головний Адміністратор');
     this.setCurrentUser(adminUser);
@@ -357,7 +421,8 @@ export const authService = {
       displayName: 'Олександр Коваленко',
       photoURL: null,
       phoneNumber: '+380 67 123 45 67',
-      role: 'customer'
+      role: 'customer',
+      authProvider: 'demo'
     };
     await this.syncProfile(demoUser, 'Олександр Коваленко');
     this.setCurrentUser(demoUser);
@@ -379,6 +444,9 @@ export const authService = {
         email: user.email,
         phone: user.phoneNumber || '',
         role: user.role || 'customer',
+        telegram_id: user.telegramId || null,
+        telegram_username: user.telegramUsername || null,
+        auth_provider: user.authProvider || 'email',
         updated_at: new Date().toISOString()
       });
     } catch (e) {

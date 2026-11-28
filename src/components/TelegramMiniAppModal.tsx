@@ -14,6 +14,8 @@ import {
   Share2 
 } from 'lucide-react';
 import { useTelegram } from '../hooks/useTelegram';
+import { useAuth } from '../context/AuthContext';
+import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface TelegramMiniAppModalProps {
@@ -23,6 +25,8 @@ interface TelegramMiniAppModalProps {
 
 export const TelegramMiniAppModal: React.FC<TelegramMiniAppModalProps> = ({ isOpen, onClose }) => {
   const { isTelegram, user, haptic, openTelegramLink } = useTelegram();
+  const { user: authUser, loginWithTelegram } = useAuth();
+  const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
   const [testHapticDone, setTestHapticDone] = useState(false);
 
@@ -126,6 +130,47 @@ export const TelegramMiniAppModal: React.FC<TelegramMiniAppModalProps> = ({ isOp
               </div>
             </div>
           )}
+
+          {/* Telegram Account Login Action */}
+          <div className="mb-5">
+            {authUser ? (
+              <div className="p-3 bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700 rounded-2xl flex items-center justify-between">
+                <div className="min-w-0 flex-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Вхід виконано</span>
+                  <p className="text-xs font-black text-slate-900 dark:text-white truncate">
+                    {authUser.displayName} {authUser.telegramUsername ? `(@${authUser.telegramUsername})` : ''}
+                  </p>
+                </div>
+                <button
+                  onClick={() => {
+                    haptic('light');
+                    onClose();
+                    navigate('/profile');
+                  }}
+                  className="px-3 py-1.5 bg-[#229ED9] text-white text-xs font-bold rounded-xl shadow-xs hover:bg-[#1e8ec3] transition-all"
+                >
+                  Кабінет
+                </button>
+              </div>
+            ) : (
+              <button
+                onClick={async () => {
+                  haptic('success');
+                  if (user) {
+                    await loginWithTelegram(user);
+                  } else {
+                    await loginWithTelegram({ username: 'telegram_user', first_name: 'Користувач Telegram' });
+                  }
+                  onClose();
+                  navigate('/profile');
+                }}
+                className="w-full py-3 px-4 bg-[#229ED9] hover:bg-[#1e8ec3] text-white rounded-2xl text-xs font-black flex items-center justify-center gap-2 shadow-md shadow-[#229ED9]/25 transition-all active:scale-95"
+              >
+                <Send size={15} />
+                <span>{user ? `Увійти в акаунт як ${user.first_name}` : 'Увійти в акаунт через Telegram'}</span>
+              </button>
+            )}
+          </div>
 
           {/* Web App URL Box for BotFather */}
           <div className="space-y-2 mb-6">

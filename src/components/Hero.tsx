@@ -3,7 +3,17 @@ import { useShop } from '../context/ShopContext';
 import { useCart } from '../context/CartContext';
 import { supabase } from '../lib/supabaseClient';
 import { triggerFlyToCart, Product } from '../lib/utils';
-import { Car, Droplets, ShoppingCart, Truck, ShieldCheck, CreditCard, Headphones, Check, ChevronRight } from 'lucide-react';
+import {
+  ShoppingCart,
+  Truck,
+  ShieldCheck,
+  CreditCard,
+  Headphones,
+  Check,
+  ChevronRight,
+  ChevronLeft
+} from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
 
 const getFirstProductImage = (imgStr?: string, product?: any) => {
@@ -14,65 +24,65 @@ const getFirstProductImage = (imgStr?: string, product?: any) => {
 };
 
 export const Hero: React.FC = () => {
-  const { mode, setMode, setSelectedCategory } = useShop();
+  const { mode, selectedCategory, setSelectedCategory } = useShop();
   const { addItem } = useCart();
-  
+
   const [slideIndex, setSlideIndex] = useState(0);
   const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [addedSlideId, setAddedSlideId] = useState<string | number | null>(null);
 
-  // Fallbacks for offline or when database query completes
   const fallbackAuto: Product[] = [
     {
-      id: "fallback-auto-1",
-      name: "Акумулятор Premium Gold 12V 60Ah",
+      id: 'fallback-auto-1',
+      name: 'Акумулятор Premium Gold 12V 60Ah',
       price: 3450,
-      category: "Акумулятори",
-      description: "Надійний пуск у будь-який мороз. Збільшений ресурс пластин та високий пусковий струм.",
-      image: "/images/car_battery_clean.jpg",
+      category: 'Акумулятори',
+      description: 'Надійний пуск у будь-який мороз.',
+      image: '/images/car_battery_clean.jpg',
       stock: 12,
-      type: "auto",
-      brand: "Premium Gold",
-      article: "PG-60AH"
+      type: 'auto',
+      brand: 'Premium Gold',
+      article: 'PG-60AH'
     },
     {
-      id: "fallback-auto-2",
-      name: "Тяга навіски та зчеплення МТЗ посилена",
+      id: 'fallback-auto-2',
+      name: 'Тяга навіски та зчеплення МТЗ посилена',
       price: 1290,
-      category: "Трактори МТЗ",
-      description: "Оригінальна заводська геометрія, зносостійка кована сталь, посилене з'єднання.",
-      image: "/images/tractor_hitch_clean.jpg",
+      category: 'Трактори МТЗ',
+      description: 'Кована сталь, посилене зʼєднання.',
+      image: '/images/tractor_hitch_clean.jpg',
       stock: 25,
-      type: "auto",
-      brand: "МТЗ",
-      article: "MTZ-014"
+      type: 'auto',
+      brand: 'МТЗ',
+      article: 'MTZ-014'
     }
   ];
 
   const fallbackPlumb: Product[] = [
     {
-      id: "fallback-plumb-1",
-      name: "Змішувач для кухні Flexible Aqua хромований",
+      id: 'fallback-plumb-1',
+      name: 'Змішувач для кухні Flexible Aqua хромований',
       price: 1890,
-      category: "Змішувачі",
-      description: "Зручний гнучкий вилив з розпилювачем води на два режими роботи, керамічний картридж.",
-      image: "/images/plumbing_faucet_clean.jpg",
+      category: 'Змішувачі',
+      description: 'Гнучкий вилив, керамічний картридж.',
+      image: '/images/plumbing_faucet_clean.jpg',
       stock: 15,
-      type: "plumbing",
-      brand: "AquaFit",
-      article: "AQ-7201"
+      type: 'plumbing',
+      brand: 'AquaFit',
+      article: 'AQ-7201'
     },
     {
-      id: "fallback-plumb-2",
-      name: "Радіатор алюмінієвий секційний 500/100",
+      id: 'fallback-plumb-2',
+      name: 'Радіатор алюмінієвий секційний 500/100',
       price: 2450,
-      category: "Опалення",
-      description: "Висока тепловіддача, європейський стандарт надійності та довговічності.",
-      image: "/images/heating_radiator_clean.jpg",
+      category: 'Опалення',
+      description: 'Висока тепловіддача та надійність.',
+      image: '/images/heating_radiator_clean.jpg',
       stock: 8,
-      type: "plumbing",
-      brand: "Valtec",
-      article: "VT-404"
+      type: 'plumbing',
+      brand: 'Valtec',
+      article: 'VT-404'
     }
   ];
 
@@ -80,22 +90,15 @@ export const Hero: React.FC = () => {
     const fetchFeatured = async () => {
       setLoading(true);
       try {
-        const { data } = await supabase
-          .from('products')
-          .select('*')
-          .eq('type', mode)
-          .limit(4);
-
+        const { data } = await supabase.from('products').select('*').eq('type', mode).limit(4);
         if (data && data.length > 0) {
-          setFeaturedProducts(data.map(p => ({ 
-            ...p, 
-            image: getSanitizedProductImage(p)
-          })) as Product[]);
+          setFeaturedProducts(
+            data.map(p => ({ ...p, image: getSanitizedProductImage(p) })) as Product[]
+          );
         } else {
           setFeaturedProducts(mode === 'auto' ? fallbackAuto : fallbackPlumb);
         }
-      } catch (err) {
-        console.error("Error fetching featured products for Hero:", err);
+      } catch {
         setFeaturedProducts(mode === 'auto' ? fallbackAuto : fallbackPlumb);
       } finally {
         setLoading(false);
@@ -110,7 +113,7 @@ export const Hero: React.FC = () => {
     if (featuredProducts.length <= 1) return;
     const interval = setInterval(() => {
       setSlideIndex(prev => (prev + 1) % featuredProducts.length);
-    }, 6000);
+    }, 6500);
     return () => clearInterval(interval);
   }, [featuredProducts]);
 
@@ -120,160 +123,195 @@ export const Hero: React.FC = () => {
     const cleanImg = getFirstProductImage(product.image, product);
     triggerFlyToCart(cleanImg, e);
     addItem({ ...product, image: cleanImg });
+    setAddedSlideId(product.id);
+    setTimeout(() => setAddedSlideId(null), 1400);
   };
 
   const currentSlide = featuredProducts[slideIndex] || (mode === 'auto' ? fallbackAuto[0] : fallbackPlumb[0]);
 
-  // Quick categories for direct 1-click discovery
-  const autoCategories = [
-    "Трактори МТЗ", "Запчастини ЮМЗ", "Акумулятори", "Автохімія та оливи", "Фільтри", "Електрообладнання"
-  ];
-
-  const plumbCategories = [
-    "Змішувачі", "Опалення", "Радіатори", "Труби та фітинги", "Водонагрівачі", "Каналізація"
-  ];
-
-  const quickCategories = mode === 'auto' ? autoCategories : plumbCategories;
+  const quickCategories =
+    mode === 'auto'
+      ? ['Всі', 'Трактори МТЗ', 'Запчастини ЮМЗ', 'Акумулятори', 'Автохімія та оливи', 'Фільтри', 'Електрообладнання']
+      : ['Всі', 'Змішувачі', 'Опалення', 'Радіатори', 'Труби та фітинги', 'Водонагрівачі', 'Каналізація'];
 
   return (
-    <section className="w-full bg-slate-50 dark:bg-zinc-950 border-b border-slate-200/80 dark:border-zinc-800">
-      
-      {/* Main Hero Container */}
-      <div className="container mx-auto px-4 py-6 sm:py-8 md:py-12 max-w-7xl">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-center">
-          
-          {/* LEFT: Storefront Mission & Navigation */}
-          <div className="lg:col-span-7 space-y-4 sm:space-y-6">
-            
-            {/* Mode Switcher: Premium Segmented Control Tabs (Desktop & Tablet) */}
-            <div className="hidden md:inline-flex w-full sm:w-auto p-1.5 bg-slate-200/60 dark:bg-zinc-900/90 rounded-2xl border border-slate-300/80 dark:border-zinc-800 shadow-sm backdrop-blur-sm">
-              <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => { setMode('auto'); setSelectedCategory(null); }}
-                  className={`flex items-center justify-center gap-2 sm:gap-2.5 px-3.5 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 cursor-pointer select-none active:scale-[0.98] ${
-                    mode === 'auto'
-                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-md shadow-slate-300/40 dark:shadow-black/60 ring-1 ring-slate-900/5 dark:ring-white/10'
-                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/50 dark:hover:bg-zinc-800/40'
-                  }`}
-                >
-                  <span className={`p-1 rounded-lg transition-colors ${
-                    mode === 'auto' 
-                      ? 'bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400' 
-                      : 'text-slate-500 dark:text-zinc-400'
-                  }`}>
-                    <Car size={16} strokeWidth={2.2} />
-                  </span>
-                  <span>Авто та МТЗ</span>
-                  <span className={`hidden sm:inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-md transition-colors ${
-                    mode === 'auto'
-                      ? 'bg-blue-100/70 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300'
-                      : 'bg-slate-200/70 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
-                  }`}>
-                    Каталог
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => { setMode('plumbing'); setSelectedCategory(null); }}
-                  className={`flex items-center justify-center gap-2 sm:gap-2.5 px-3.5 sm:px-5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 cursor-pointer select-none active:scale-[0.98] ${
-                    mode === 'plumbing'
-                      ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-white shadow-md shadow-slate-300/40 dark:shadow-black/60 ring-1 ring-slate-900/5 dark:ring-white/10'
-                      : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-200/50 dark:hover:bg-zinc-800/40'
-                  }`}
-                >
-                  <span className={`p-1 rounded-lg transition-colors ${
-                    mode === 'plumbing' 
-                      ? 'bg-cyan-50 text-cyan-600 dark:bg-cyan-950/60 dark:text-cyan-400' 
-                      : 'text-slate-500 dark:text-zinc-400'
-                  }`}>
-                    <Droplets size={16} strokeWidth={2.2} />
-                  </span>
-                  <span>Сантехніка</span>
-                  <span className={`hidden sm:inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded-md transition-colors ${
-                    mode === 'plumbing'
-                      ? 'bg-cyan-100/70 text-cyan-700 dark:bg-cyan-900/50 dark:text-cyan-300'
-                      : 'bg-slate-200/70 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
-                  }`}>
-                    Опалення
-                  </span>
-                </button>
-              </div>
-            </div>
-
-            {/* Natural, Solid Editorial Headline */}
-            <div className="space-y-2 sm:space-y-3">
-              <h1 className="text-xl sm:text-3xl lg:text-5xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.2]">
-                {mode === 'auto' 
-                  ? 'Запчастини для авто, тракторів МТЗ/ЮМЗ та сільгосптехніки' 
-                  : 'Сантехніка, труби та системи опалення для дому і підприємств'}
-              </h1>
-
-              <p className="text-xs sm:text-base text-slate-600 dark:text-zinc-400 max-w-xl leading-relaxed">
-                Складський асортимент у наявності. Швидка відправка Новою Поштою по всій Україні, гарантія якості та оплата при отриманні.
-              </p>
-            </div>
-
-            {/* Quick Categories Bar with Horizontal Scroll on Mobile */}
-            <div className="space-y-1.5 sm:space-y-2 pt-1">
-              <div className="text-[11px] sm:text-xs font-semibold text-slate-500 dark:text-zinc-500 uppercase tracking-wider">
-                Популярні категорії:
-              </div>
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap no-scrollbar">
-                {quickCategories.map((cat) => (
-                  <button
-                    key={cat}
-                    onClick={() => {
-                      setSelectedCategory(cat);
-                      const el = document.getElementById('products');
-                      el?.scrollIntoView({ behavior: 'smooth' });
-                    }}
-                    className="shrink-0 px-2.5 py-1 sm:px-3 sm:py-1.5 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-300 text-[11px] sm:text-xs font-semibold rounded-lg border border-slate-200 dark:border-zinc-800 transition-colors cursor-pointer active:scale-95"
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* CTA action to jump straight into products */}
-            <div className="pt-1 sm:pt-2">
+    <section className="w-full bg-[#f5f6f8] dark:bg-[#111318]">
+      {/* MOBILE: Zero-bloat category bar + compact featured strip */}
+      <div className="md:hidden px-3.5 pt-3 pb-2 space-y-3">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+          {quickCategories.map((cat) => {
+            const active = (cat === 'Всі' && !selectedCategory) || selectedCategory === cat;
+            return (
               <button
+                key={cat}
+                type="button"
                 onClick={() => {
-                  const el = document.getElementById('products');
-                  el?.scrollIntoView({ behavior: 'smooth' });
+                  setSelectedCategory(cat === 'Всі' ? null : cat);
+                  document.getElementById('products')?.scrollIntoView({ behavior: 'smooth' });
                 }}
-                className="inline-flex items-center gap-2 px-4 py-2 sm:px-5 sm:py-2.5 bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold rounded-lg transition-colors cursor-pointer shadow-sm active:scale-95"
+                className={`shrink-0 min-h-[36px] px-3.5 py-1.5 rounded-full text-xs font-medium transition-colors ${
+                  active
+                    ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold'
+                    : 'bg-white dark:bg-[#181b22] text-slate-700 dark:text-zinc-300'
+                }`}
               >
-                <span>Переглянути весь каталог</span>
-                <ChevronRight size={14} />
+                {cat}
               </button>
+            );
+          })}
+        </div>
+
+        {/* Single quiet featured item strip on mobile */}
+        <div className="bg-white dark:bg-[#181b22] rounded-2xl p-3 flex items-center gap-3">
+          <Link
+            to={currentSlide.id.toString().startsWith('fallback-') ? '/' : `/product/${currentSlide.id}`}
+            className="w-16 h-16 shrink-0 bg-[#f7f8fa] dark:bg-[#1f232c] rounded-xl flex items-center justify-center p-1.5"
+          >
+            {loading ? (
+              <div className="w-4 h-4 border-2 border-slate-300 border-t-slate-600 rounded-full animate-spin" />
+            ) : (
+              <img
+                src={getFirstProductImage(currentSlide.image, currentSlide)}
+                alt={currentSlide.name}
+                className="w-full h-full object-contain"
+                referrerPolicy="no-referrer"
+                onError={(e) => {
+                  const fallback = getCuratedFallback(
+                    currentSlide.name,
+                    currentSlide.type,
+                    currentSlide.category,
+                    currentSlide.id
+                  );
+                  if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
+                }}
+              />
+            )}
+          </Link>
+
+          <Link
+            to={currentSlide.id.toString().startsWith('fallback-') ? '/' : `/product/${currentSlide.id}`}
+            className="flex-1 min-w-0"
+          >
+            <div className="text-[11px] text-slate-400 dark:text-zinc-500">Товар дня</div>
+            <div className="text-xs font-medium text-slate-900 dark:text-zinc-100 line-clamp-1">
+              {currentSlide.name}
             </div>
+            <div className="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+              {currentSlide.price.toLocaleString('uk-UA')} ₴
+            </div>
+          </Link>
 
-          </div>
+          <button
+            type="button"
+            onClick={(e) => handleBuyNow(currentSlide, e)}
+            disabled={loading}
+            aria-label="Додати товар дня у кошик"
+            className={`w-10 h-10 shrink-0 rounded-xl flex items-center justify-center transition-colors ${
+              addedSlideId === currentSlide.id
+                ? 'bg-emerald-600 text-white'
+                : 'bg-slate-100 dark:bg-[#262b36] text-slate-800 dark:text-zinc-100'
+            }`}
+          >
+            {addedSlideId === currentSlide.id ? <Check size={16} /> : <ShoppingCart size={16} />}
+          </button>
+        </div>
+      </div>
 
-          {/* RIGHT: Featured Product Spotlight Card */}
-          <div className="lg:col-span-5 flex justify-center w-full">
-            <div className="w-full max-w-md bg-white dark:bg-zinc-900 border border-slate-200/90 dark:border-zinc-800 rounded-2xl p-3.5 sm:p-5 shadow-xs">
-              
-              <div className="flex items-center justify-between text-xs text-slate-500 dark:text-zinc-400 pb-2.5 sm:pb-3 border-b border-slate-100 dark:border-zinc-800">
-                <span className="font-extrabold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse" />
-                  <span>Товар дня</span>
-                </span>
-                <span className="text-emerald-600 dark:text-emerald-400 font-bold flex items-center gap-1 text-[11px]">
-                  <Check size={12} strokeWidth={2.5} />
-                  <span>В наявності</span>
-                </span>
+      {/* DESKTOP: Calm, airy editorial storefront banner */}
+      <div className="hidden md:block bg-white dark:bg-[#181b22] border-b border-slate-200/70 dark:border-zinc-800/80">
+        <div className="container mx-auto px-4 py-8 lg:py-10 max-w-7xl">
+          <div className="grid grid-cols-12 gap-8 items-center">
+            <div className="col-span-7 space-y-5">
+              <div className="space-y-2.5">
+                <h1 className="text-3xl lg:text-4xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.15] text-balance">
+                  {mode === 'auto'
+                    ? 'Запчастини для авто, МТЗ та ЮМЗ'
+                    : 'Сантехніка та системи опалення'}
+                </h1>
+                <p className="text-sm lg:text-base text-slate-500 dark:text-zinc-400 max-w-xl">
+                  Понад 11 000 позицій у наявності на складі. Щоденна відправка Новою Поштою по Україні.
+                </p>
               </div>
 
-              {/* Responsive layout: on mobile, compact horizontal card; on lg screen, full vertical showcase */}
-              <div className="mt-3 sm:mt-4 flex flex-row lg:flex-col gap-3 sm:gap-4 items-center lg:items-stretch">
-                {/* Product Image */}
-                <div className="w-24 h-24 sm:w-28 sm:h-28 lg:w-full lg:h-56 shrink-0 bg-slate-50 dark:bg-zinc-800/40 rounded-xl overflow-hidden flex items-center justify-center p-2 sm:p-3 border border-slate-100 dark:border-zinc-800/60">
+              <div className="flex flex-wrap gap-2">
+                {quickCategories.map((cat) => {
+                  const active = (cat === 'Всі' && !selectedCategory) || selectedCategory === cat;
+                  return (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setSelectedCategory(cat === 'Всі' ? null : cat);
+                        document.getElementById('products')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className={`px-3.5 py-2 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-semibold'
+                          : 'bg-[#f5f6f8] dark:bg-[#222631] text-slate-700 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-[#2a2f3d]'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Quiet single-row trust credentials without heavy boxes */}
+              <div className="pt-2 flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-slate-500 dark:text-zinc-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <Truck size={14} className="text-slate-400" />
+                  <span>Нова Пошта 1–2 дні</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <CreditCard size={14} className="text-slate-400" />
+                  <span>Оплата при отриманні</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <ShieldCheck size={14} className="text-slate-400" />
+                  <span>Гарантія 14 днів</span>
+                </span>
+                <span className="inline-flex items-center gap-1.5 tabular-nums">
+                  <Headphones size={14} className="text-slate-400" />
+                  <span>+380 68 918 0637</span>
+                </span>
+              </div>
+            </div>
+
+            {/* Clean Right Spotlight */}
+            <div className="col-span-5 flex justify-end">
+              <div className="w-full max-w-md bg-[#f7f8fa] dark:bg-[#1f232c] rounded-2xl p-4 sm:p-5">
+                <div className="flex items-center justify-between pb-3">
+                  <span className="text-xs font-semibold text-slate-500 dark:text-zinc-400">Товар дня</span>
+                  {featuredProducts.length > 1 && (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSlideIndex(prev => (prev === 0 ? featuredProducts.length - 1 : prev - 1))
+                        }
+                        aria-label="Попередній"
+                        className="w-7 h-7 flex items-center justify-center rounded-lg bg-white dark:bg-[#262b36] text-slate-600 dark:text-zinc-300 cursor-pointer"
+                      >
+                        <ChevronLeft size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSlideIndex(prev => (prev + 1) % featuredProducts.length)}
+                        aria-label="Наступний"
+                        className="w-7 h-7 flex items-center justify-center rounded-lg bg-white dark:bg-[#262b36] text-slate-600 dark:text-zinc-300 cursor-pointer"
+                      >
+                        <ChevronRight size={14} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <Link
+                  to={currentSlide.id.toString().startsWith('fallback-') ? '/' : `/product/${currentSlide.id}`}
+                  className="block h-44 bg-white dark:bg-[#181b22] rounded-xl flex items-center justify-center p-4 mb-3.5"
+                >
                   {loading ? (
-                    <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-700 rounded-full animate-spin" />
+                    <div className="w-5 h-5 border-2 border-slate-300 border-t-slate-600 rounded-full animate-spin" />
                   ) : (
                     <img
                       src={getFirstProductImage(currentSlide.image, currentSlide)}
@@ -281,108 +319,50 @@ export const Hero: React.FC = () => {
                       className="w-full h-full object-contain"
                       referrerPolicy="no-referrer"
                       onError={(e) => {
-                        const fallback = getCuratedFallback(currentSlide.name, currentSlide.type, currentSlide.category, currentSlide.id);
-                        if (e.currentTarget.src !== fallback) {
-                          e.currentTarget.src = fallback;
-                        }
+                        const fallback = getCuratedFallback(
+                          currentSlide.name,
+                          currentSlide.type,
+                          currentSlide.category,
+                          currentSlide.id
+                        );
+                        if (e.currentTarget.src !== fallback) e.currentTarget.src = fallback;
                       }}
                     />
                   )}
-                </div>
+                </Link>
 
-                {/* Metadata & Title */}
-                <div className="flex-1 min-w-0 flex flex-col justify-between space-y-1.5">
-                  <div>
-                    <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-zinc-400 font-medium truncate">
-                      <span>{currentSlide.brand || 'AutoPlumb'}</span>
-                      {currentSlide.article && <span> · Арт. {currentSlide.article}</span>}
-                    </div>
-                    <h3 className="text-xs sm:text-sm lg:text-base font-bold text-slate-900 dark:text-white leading-snug line-clamp-2">
-                      {currentSlide.name}
-                    </h3>
-                    {currentSlide.description && (
-                      <p className="hidden lg:block text-xs text-slate-500 dark:text-zinc-400 line-clamp-2 leading-relaxed mt-1">
-                        {currentSlide.description}
-                      </p>
-                    )}
-                  </div>
-
-                  {/* Pricing & Buy */}
-                  <div className="pt-2 sm:pt-3 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2">
-                    <div>
-                      <span className="text-base sm:text-lg lg:text-xl font-extrabold text-slate-900 dark:text-white tabular-nums tracking-tight">
-                        {currentSlide.price.toLocaleString('uk-UA')} <span className="text-[11px] font-normal text-slate-500">грн</span>
-                      </span>
-                    </div>
-
-                    <button
-                      onClick={(e) => handleBuyNow(currentSlide, e)}
-                      disabled={loading}
-                      className="flex items-center gap-1.5 px-3 py-1.5 sm:px-4 sm:py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-all cursor-pointer shadow-xs active:scale-95 shrink-0"
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <Link
+                      to={currentSlide.id.toString().startsWith('fallback-') ? '/' : `/product/${currentSlide.id}`}
+                      className="text-sm font-medium text-slate-900 dark:text-zinc-100 line-clamp-1 hover:text-blue-600"
                     >
-                      <ShoppingCart size={13} />
-                      <span>Купити</span>
-                    </button>
+                      {currentSlide.name}
+                    </Link>
+                    <div className="text-lg font-display font-bold text-slate-900 dark:text-white tabular-nums mt-0.5">
+                      {currentSlide.price.toLocaleString('uk-UA')} ₴
+                    </div>
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) => handleBuyNow(currentSlide, e)}
+                    disabled={loading}
+                    className={`min-h-[40px] px-4 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                      addedSlideId === currentSlide.id
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-900 hover:bg-blue-600 dark:bg-white dark:text-slate-900 dark:hover:bg-blue-500 dark:hover:text-white text-white'
+                    }`}
+                  >
+                    {addedSlideId === currentSlide.id ? <Check size={14} /> : <ShoppingCart size={14} />}
+                    <span>{addedSlideId === currentSlide.id ? 'Додано' : 'У кошик'}</span>
+                  </button>
                 </div>
-
-              </div>
-
-            </div>
-          </div>
-
-        </div>
-      </div>
-
-      {/* Trust & Advantages Bar (Essential retail credentials, cleanly formatted for mobile & desktop) */}
-      <div className="bg-white dark:bg-zinc-900 border-t border-slate-200/80 dark:border-zinc-800/80 py-3 sm:py-4">
-        <div className="container mx-auto px-3 sm:px-4 max-w-7xl">
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-4">
-            
-            <div className="flex items-center gap-2.5 p-2 sm:p-2.5 rounded-xl bg-slate-50/80 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800/60 shadow-2xs">
-              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg bg-blue-50 dark:bg-blue-950/60 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0">
-                <Truck size={17} strokeWidth={2} />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs font-extrabold text-slate-900 dark:text-white leading-tight">Швидка доставка</div>
-                <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 leading-tight">Нова Пошта 1–2 дні</div>
               </div>
             </div>
-
-            <div className="flex items-center gap-2.5 p-2 sm:p-2.5 rounded-xl bg-slate-50/80 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800/60 shadow-2xs">
-              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
-                <CreditCard size={17} strokeWidth={2} />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs font-extrabold text-slate-900 dark:text-white leading-tight">Оплата при отриманні</div>
-                <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 leading-tight">Накладений платіж</div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 p-2 sm:p-2.5 rounded-xl bg-slate-50/80 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800/60 shadow-2xs">
-              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg bg-amber-50 dark:bg-amber-950/60 flex items-center justify-center text-amber-600 dark:text-amber-400 shrink-0">
-                <ShieldCheck size={17} strokeWidth={2} />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs font-extrabold text-slate-900 dark:text-white leading-tight">Гарантія якості</div>
-                <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 leading-tight">14 днів на повернення</div>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2.5 p-2 sm:p-2.5 rounded-xl bg-slate-50/80 dark:bg-zinc-800/40 border border-slate-100 dark:border-zinc-800/60 shadow-2xs">
-              <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-lg bg-violet-50 dark:bg-violet-950/60 flex items-center justify-center text-violet-600 dark:text-violet-400 shrink-0">
-                <Headphones size={17} strokeWidth={2} />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[11px] sm:text-xs font-extrabold text-slate-900 dark:text-white leading-tight">Підбір деталей</div>
-                <div className="text-[10px] sm:text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 leading-tight">+380 68 918 0637</div>
-              </div>
-            </div>
-
           </div>
         </div>
       </div>
-
     </section>
   );
 };
