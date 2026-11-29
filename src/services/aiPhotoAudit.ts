@@ -3,8 +3,11 @@ import {
   WATERMARK_DOMAINS as BASE_WATERMARK_DOMAINS,
   WHOLE_VEHICLE_PATTERNS as BASE_WHOLE_VEHICLE_PATTERNS,
   CURATED_CATEGORY_PHOTOS,
+  ALL_CURATED_PHOTO_URLS,
   getCuratedFallback,
-  isSpecsPhotoApproved
+  isSpecsPhotoApproved,
+  KNOWN_OFF_TOPIC_OR_BAD_URLS,
+  BROKEN_OR_PLACEHOLDER_PATTERNS
 } from './productImageService';
 
 export interface PhotoIssue {
@@ -105,12 +108,16 @@ export function auditProductPhoto(
     };
   }
 
-  // 2. Full Vehicle / Off-topic Photo Check
-  // E.g., item is a spare part (carburetor, bearing, hose, starter), but photo is an exterior picture of a car
-  const isSparePart = /(?:карбюратор|колодк|накладк|патрубок|підшипник|клапан|котушк|свічк|амортизатор|стартер|генератор|фільтр|вкладиш|насос|захист картера|реле|радіатор|змішувач|кран|лійка|сифон|бачок)/i.test(nameLower);
-  const isOffTopicUrl = WHOLE_VEHICLE_PATTERNS.some(p => currentImageUrl.toLowerCase().includes(p));
+  const lowerUrl = currentImageUrl.toLowerCase();
 
-  if (isSparePart && isOffTopicUrl) {
+  // 2. Full Vehicle / Off-topic / Broken Photo Check
+  const isSparePart = /(?:карбюратор|колодк|накладк|патрубок|підшипник|клапан|котушк|свічк|амортизатор|стартер|генератор|фільтр|вкладиш|насос|захист картера|реле|радіатор|змішувач|кран|лійка|сифон|бачок)/i.test(nameLower);
+  const isOffTopicUrl =
+    (isSparePart && WHOLE_VEHICLE_PATTERNS.some(p => lowerUrl.includes(p))) ||
+    KNOWN_OFF_TOPIC_OR_BAD_URLS.some(p => lowerUrl.includes(p)) ||
+    BROKEN_OR_PLACEHOLDER_PATTERNS.some(p => lowerUrl.includes(p));
+
+  if (isOffTopicUrl) {
     return {
       id: product.id,
       name: product.name,
@@ -122,8 +129,8 @@ export function auditProductPhoto(
       issue: {
         type: 'offtopic',
         severity: 'high',
-        label: 'Не по темі (фото авто замість деталі)',
-        description: 'Товар є запчастиною, але на фото зображено цілий автомобіль або сторонню статтю.',
+        label: 'Не по темі або бите фото',
+        description: 'Поточне фото не відповідає самій деталі, є схемою або зламаним посиланням.',
         detail: 'Рекомендовано замінити на ізольоване фото самої деталі.',
       },
       suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id),
@@ -131,11 +138,11 @@ export function auditProductPhoto(
     };
   }
 
-  // 3. Duplicate Image Check (flag external / supplier duplicate photos shared across multiple products)
+  // 3. Duplicate Image Check (flag external / supplier duplicate photos shared across many products; skip curated library)
   const freq = urlFrequencyMap.get(currentImageUrl) || 1;
-  const isCleanLocal = currentImageUrl.startsWith('/images/');
+  const isCleanCurated = currentImageUrl.startsWith('/images/') || ALL_CURATED_PHOTO_URLS.has(currentImageUrl);
 
-  if (!isCleanLocal && freq > 2) {
+  if (!isCleanCurated && freq > 3) {
     return {
       id: product.id,
       name: product.name,
@@ -147,7 +154,7 @@ export function auditProductPhoto(
       duplicateCount: freq,
       issue: {
         type: 'duplicate',
-        severity: freq > 8 ? 'high' : 'medium',
+        severity: freq > 10 ? 'high' : 'medium',
         label: `Повторюване фото (у ${freq} товарів)`,
         description: `Одне й те саме зовнішнє фото повторюється у ${freq} різних товарів каталогу.`,
         detail: 'Покупці бачать однакове зображення для різних деталей.',

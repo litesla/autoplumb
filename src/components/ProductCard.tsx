@@ -79,15 +79,15 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   return (
     <article
       onClick={handleCardClick}
-      className="group bg-white dark:bg-[#181b22] rounded-2xl p-2.5 sm:p-3.5 h-full flex flex-col cursor-pointer transition-shadow duration-200 hover:shadow-[0_8px_24px_-8px_rgba(15,23,42,0.09)] relative"
+      className="group bg-white dark:bg-[#181b22] border border-slate-200/75 dark:border-zinc-800/80 rounded-2xl p-2.5 sm:p-3.5 h-full flex flex-col cursor-pointer transition-all duration-200 active:scale-[0.985] md:active:scale-100 md:hover:-translate-y-0.5 md:hover:shadow-[0_10px_28px_-10px_rgba(15,23,42,0.12)] relative"
     >
       {/* Photo Stage */}
-      <div className="aspect-square bg-[#f7f8fa] dark:bg-[#1f232c] rounded-xl relative overflow-hidden flex items-center justify-center p-3 mb-2.5">
+      <div className="aspect-square bg-[#f7f8fa] dark:bg-[#1f232c] rounded-xl relative overflow-hidden flex items-center justify-center p-2.5 sm:p-3 mb-2.5">
         {currentImg ? (
           <img
             src={currentImg}
             alt={product.name}
-            className={`w-full h-full object-contain transition-all duration-300 group-hover:scale-105 ${
+            className={`w-full h-full object-contain transition-all duration-300 md:group-hover:scale-105 ${
               imgLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
             }`}
             loading="lazy"
@@ -103,29 +103,33 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           type="button"
           onClick={handleToggleWishlist}
           aria-label={wishlisted ? 'Видалити з вибраного' : 'У вибране'}
-          className={`absolute top-1.5 right-1.5 w-8 h-8 rounded-lg flex items-center justify-center transition-all cursor-pointer ${
+          className={`absolute top-1.5 right-1.5 w-9 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
             wishlisted
-              ? 'text-rose-500 bg-white/90 dark:bg-[#181b22]/90 opacity-100'
-              : 'text-slate-400 hover:text-rose-500 bg-white/75 dark:bg-[#181b22]/75 md:opacity-0 md:group-hover:opacity-100'
+              ? 'text-rose-500 bg-white/95 dark:bg-[#181b22]/95 opacity-100 shadow-2xs'
+              : 'text-slate-400 hover:text-rose-500 bg-white/80 dark:bg-[#181b22]/80 md:opacity-0 md:group-hover:opacity-100'
           }`}
         >
-          <Heart size={15} className={wishlisted ? 'fill-rose-500 text-rose-500' : ''} />
+          <Heart size={16} className={wishlisted ? 'fill-rose-500 text-rose-500' : ''} />
         </button>
       </div>
 
       {/* Product Info */}
       <div className="flex flex-col flex-1 justify-between gap-2">
         <div>
-          <h3 className="text-xs sm:text-[13px] font-medium text-slate-800 dark:text-zinc-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 leading-snug min-h-[2.2rem]">
-            {product.name}
-          </h3>
-          {(product.brand || product.article) && (
-            <div className="hidden sm:flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500 mt-1 truncate">
-              {product.brand && <span className="truncate">{product.brand}</span>}
-              {product.brand && product.article && <span>·</span>}
-              {product.article && <span className="font-mono text-[10px] truncate">{product.article}</span>}
+          {(product.brand || product.category || product.article) && (
+            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500 mb-1 truncate">
+              <span className="truncate">{product.brand || product.category}</span>
+              {product.article && (
+                <>
+                  <span aria-hidden="true" className="hidden sm:inline">·</span>
+                  <span className="hidden sm:inline font-mono text-[10px] truncate">{product.article}</span>
+                </>
+              )}
             </div>
           )}
+          <h3 className="text-xs sm:text-[13px] font-medium text-slate-800 dark:text-zinc-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 leading-[1.35] min-h-[2.2rem]">
+            {product.name}
+          </h3>
         </div>
 
         {/* Calm Price & Cart Row */}
@@ -138,13 +142,13 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             type="button"
             onClick={handleAddToCart}
             aria-label="Додати в кошик"
-            className={`min-h-[36px] sm:min-h-[38px] px-2.5 sm:px-3 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
+            className={`min-h-[38px] min-w-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 active:scale-95 ${
               isAdded
                 ? 'bg-emerald-600 text-white'
                 : 'bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-[#222631] dark:text-zinc-200 dark:hover:bg-white dark:hover:text-slate-900 text-slate-800'
             }`}
           >
-            {isAdded ? <Check size={15} /> : <ShoppingCart size={15} />}
+            {isAdded ? <Check size={16} /> : <ShoppingCart size={16} />}
             <span className="hidden sm:inline">{isAdded ? 'Додано' : 'Купити'}</span>
           </button>
         </div>

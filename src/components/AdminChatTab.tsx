@@ -28,6 +28,7 @@ export const AdminChatTab: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [replyText, setReplyText] = useState('');
   const [loading, setLoading] = useState(true);
+  const [chatError, setChatError] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Subscribe to all chat sessions
@@ -50,9 +51,18 @@ export const AdminChatTab: React.FC = () => {
         });
       });
       setSessions(activeSessions);
+      setChatError(null);
       setLoading(false);
     }, (error) => {
-      console.error("Firestore sessions snapshot fail in Admin Chat Panel: ", error);
+      const msg = String(error?.code || error?.message || '').toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+        console.warn('Firestore sessions snapshot paused (quota limit):', error?.message);
+        setChatError('Вичерпано добову квоту читання Firestore. Чати стануть доступні після скидання ліміту або апгрейду БД.');
+        window.dispatchEvent(new CustomEvent('firestore-quota-exceeded'));
+      } else {
+        console.warn('Admin chat sessions unavailable:', error?.message);
+        setChatError('Не вдалося завантажити чати.');
+      }
       setLoading(false);
     });
 
@@ -86,10 +96,16 @@ export const AdminChatTab: React.FC = () => {
 
       // Reset unread count since admin is actively viewing this chat
       if (selectedSession.unreadCount > 0) {
-        setDoc(doc(db, 'chats', selectedSession.id), { unreadCount: 0 }, { merge: true });
+        setDoc(doc(db, 'chats', selectedSession.id), { unreadCount: 0 }, { merge: true }).catch(() => {});
       }
     }, (error) => {
-      console.error("Firestore messages snapshot fail in Admin Chat Panel: ", error);
+      const msg = String(error?.code || error?.message || '').toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+        console.warn('Firestore messages snapshot paused (quota limit):', error?.message);
+        setChatError('Вичерпано добову квоту читання Firestore.');
+      } else {
+        console.warn('Admin chat messages unavailable:', error?.message);
+      }
     });
 
     return () => unsubscribe();
@@ -155,6 +171,11 @@ export const AdminChatTab: React.FC = () => {
 
   return (
     <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 font-sans h-[calc(100vh-140px)] flex flex-col">
+      {chatError && (
+        <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs font-medium text-amber-800 dark:text-amber-200">
+          {chatError}
+        </div>
+      )}
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-4xl font-black text-gray-900 dark:text-white">Онлайн Підтримка</h1>

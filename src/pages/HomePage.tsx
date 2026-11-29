@@ -4,7 +4,6 @@ import { Hero } from '../components/Hero';
 import { ProductCard } from '../components/ProductCard';
 import { FilterSidebar, DesktopFilterSidebar } from '../components/FilterSidebar';
 import { RecommendationCarousel } from '../components/RecommendationCarousel';
-import { TOP_RECOMMENDED_PRODUCTS } from '../data/recommendedProducts';
 import { useShop } from '../context/ShopContext';
 import { Product, getExpandedSearchTerms, getSearchKeywords } from '../lib/utils';
 import { SlidersHorizontal, Package, AlertTriangle, Settings } from 'lucide-react';
@@ -27,9 +26,7 @@ export const HomePage: React.FC = () => {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc' | 'newest'>('popular');
 
-  const [topRecs, setTopRecs] = useState<Product[]>(
-    TOP_RECOMMENDED_PRODUCTS.filter(p => !mode || p.type === mode)
-  );
+  const [topRecs, setTopRecs] = useState<Product[]>([]);
 
   useEffect(() => {
     const loadDynamicRecs = async () => {
@@ -37,8 +34,8 @@ export const HomePage: React.FC = () => {
         let recQuery = supabase.from('products').select('*').order('stock', { ascending: false });
         if (mode) recQuery = recQuery.eq('type', mode);
 
-        const { data: dbItems } = await recQuery.limit(12);
-        if (dbItems && dbItems.length >= 4) {
+        const { data: dbItems, error } = await recQuery.limit(12);
+        if (!error && dbItems && dbItems.length > 0) {
           const mapped = dbItems.map(item => ({
             ...item,
             image: getSanitizedProductImage(item),
@@ -46,10 +43,10 @@ export const HomePage: React.FC = () => {
           })) as Product[];
           setTopRecs(mapped);
         } else {
-          setTopRecs(TOP_RECOMMENDED_PRODUCTS.filter(p => !mode || p.type === mode));
+          setTopRecs([]);
         }
       } catch {
-        setTopRecs(TOP_RECOMMENDED_PRODUCTS.filter(p => !mode || p.type === mode));
+        setTopRecs([]);
       }
     };
     loadDynamicRecs();
@@ -69,10 +66,12 @@ export const HomePage: React.FC = () => {
         .select('*', { count: 'exact', head: true });
 
       if (countError) {
-        const filtered = TOP_RECOMMENDED_PRODUCTS.filter(p => !mode || p.type === mode);
-        setProducts(filtered);
-        setTotalCount(filtered.length);
+        setProducts([]);
+        setTotalCount(0);
         setHasMore(false);
+        setFetchError(
+          countError.message || 'База товарів тимчасово обмежена через денну квоту Firestore.'
+        );
         setLoading(false);
         setLoadingMore(false);
         return;
@@ -195,14 +194,40 @@ export const HomePage: React.FC = () => {
 
   useEffect(() => {
     const fetchBrands = async () => {
-      const { data } = await supabase.from('products').select('brand').eq('type', mode).not('brand', 'is', null);
+      const cacheKey = `autoplumb_brands_${mode}`;
+      try {
+        const cached = localStorage.getItem(cacheKey);
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setAvailableBrands(parsed);
+            return;
+          }
+        }
+      } catch {}
+
+      const { data } = await supabase
+        .from('products')
+        .select('brand')
+        .eq('type', mode)
+        .not('brand', 'is', null)
+        .limit(150);
       if (data) {
         const brands = Array.from(new Set(data.map(d => d.brand))).filter(Boolean) as string[];
         setAvailableBrands(brands);
+        try {
+          if (brands.length > 0) localStorage.setItem(cacheKey, JSON.stringify(brands));
+        } catch {}
       }
     };
     fetchBrands();
   }, [mode]);
+
+  useEffect(() => {
+    const handleOpenFilters = () => setIsFilterOpen(true);
+    window.addEventListener('open-catalog-filters', handleOpenFilters);
+    return () => window.removeEventListener('open-catalog-filters', handleOpenFilters);
+  }, []);
 
   const activeFiltersCount =
     selectedBrands.length +
@@ -243,23 +268,23 @@ export const HomePage: React.FC = () => {
                 </div>
 
                 {/* Single Compact Sort + Filter Row */}
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar">
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
                   <button
                     type="button"
                     data-filter-trigger
                     onClick={() => setIsFilterOpen(true)}
-                    className="lg:hidden min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-[#181b22] rounded-xl text-slate-800 dark:text-zinc-200 font-medium text-xs shrink-0"
+                    className="lg:hidden min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-white dark:bg-[#181b22] border border-slate-200/80 dark:border-zinc-800 rounded-xl text-slate-800 dark:text-zinc-200 font-semibold text-xs shrink-0 active:scale-95 transition-transform"
                   >
                     <SlidersHorizontal size={14} />
                     <span>Фільтри</span>
                     {activeFiltersCount > 0 && (
-                      <span className="min-w-[16px] h-[16px] px-1 bg-blue-600 text-white text-[10px] rounded-full flex items-center justify-center tabular-nums">
+                      <span className="min-w-[17px] h-[17px] px-1 bg-blue-600 text-white text-[10px] font-bold rounded-full flex items-center justify-center tabular-nums">
                         {activeFiltersCount}
                       </span>
                     )}
                   </button>
 
-                  <div className="inline-flex p-1 bg-white dark:bg-[#181b22] rounded-xl text-xs font-medium shrink-0">
+                  <div className="inline-flex p-1 bg-white dark:bg-[#181b22] border border-slate-200/80 dark:border-zinc-800 rounded-xl text-xs font-medium shrink-0">
                     {[
                       { id: 'popular', label: 'Популярні' },
                       { id: 'price_asc', label: 'Дешевші' },
@@ -270,7 +295,7 @@ export const HomePage: React.FC = () => {
                         key={s.id}
                         type="button"
                         onClick={() => setSortBy(s.id as any)}
-                        className={`min-h-[30px] px-2.5 sm:px-3 py-1 rounded-lg transition-colors whitespace-nowrap text-xs cursor-pointer ${
+                        className={`min-h-[32px] px-2.5 sm:px-3 py-1 rounded-lg transition-colors whitespace-nowrap text-xs cursor-pointer ${
                           sortBy === s.id
                             ? 'bg-slate-900 dark:bg-[#2a2f3d] text-white font-semibold'
                             : 'text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
@@ -286,18 +311,33 @@ export const HomePage: React.FC = () => {
               {/* Catalog Grid */}
               <div className="w-full">
                 {fetchError ? (
-                  <div className="bg-white dark:bg-[#181b22] p-8 rounded-2xl text-center max-w-xl mx-auto">
-                    <AlertTriangle className="w-10 h-10 text-rose-500 mx-auto mb-3" />
+                  <div className="bg-white dark:bg-[#181b22] border border-slate-200/80 dark:border-zinc-800 p-7 sm:p-9 rounded-2xl text-center max-w-xl mx-auto">
+                    <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto mb-3" />
                     <h3 className="text-lg font-display font-bold text-slate-900 dark:text-white mb-2">
-                      Помилка з'єднання
+                      Каталог із бази тимчасово призупинено
                     </h3>
-                    <button
-                      type="button"
-                      onClick={() => fetchProducts(0, true)}
-                      className="min-h-[42px] bg-slate-900 dark:bg-blue-600 text-white px-6 py-2 rounded-xl font-semibold text-sm cursor-pointer"
-                    >
-                      Спробувати ще раз
-                    </button>
+                    <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 leading-relaxed mb-5">
+                      Усі ваші товари збережені в базі Firestore, але зараз перевищено денну квоту читань Free Tier. Фейкові демо-товари вимкнено — щойно ліміт оновиться, каталог завантажиться автоматично.
+                    </p>
+                    <div className="flex flex-col sm:flex-row items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => fetchProducts(0, true)}
+                        className="min-h-[42px] bg-slate-900 dark:bg-blue-600 text-white px-6 py-2 rounded-xl font-semibold text-sm cursor-pointer"
+                      >
+                        Спробувати ще раз
+                      </button>
+                      {isAdmin && (
+                        <a
+                          href="https://console.firebase.google.com/project/gen-lang-client-0044196245/firestore/databases/ai-studio-a1397c94-22c3-43d3-a78f-5805b37e46e3/data?openUpgradeDialog=true"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="min-h-[42px] inline-flex items-center justify-center bg-amber-500 hover:bg-amber-600 text-white px-5 py-2 rounded-xl font-semibold text-sm transition-colors"
+                        >
+                          Відкрити Firestore Console
+                        </a>
+                      )}
+                    </div>
                   </div>
                 ) : loading ? (
                   <div className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 gap-2.5 sm:gap-4">
@@ -322,24 +362,27 @@ export const HomePage: React.FC = () => {
                     </div>
 
                     {hasMore && (
-                      <div className="mt-8 sm:mt-10 flex justify-center">
+                      <div className="mt-8 sm:mt-10 flex flex-col items-center gap-2">
                         <button
                           type="button"
                           onClick={loadMore}
                           disabled={loadingMore}
-                          className="min-h-[44px] px-7 py-2.5 bg-white dark:bg-[#181b22] hover:bg-slate-900 hover:text-white dark:hover:bg-white dark:hover:text-slate-900 text-slate-900 dark:text-white font-semibold text-sm rounded-xl transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer shadow-2xs"
+                          className="min-h-[46px] px-8 py-2.5 bg-white dark:bg-[#181b22] border border-slate-200/80 dark:border-zinc-800 hover:bg-slate-900 hover:text-white hover:border-slate-900 dark:hover:bg-white dark:hover:text-slate-900 text-slate-900 dark:text-white font-semibold text-sm rounded-xl transition-colors flex items-center gap-2 disabled:opacity-50 cursor-pointer shadow-2xs"
                         >
                           {loadingMore && (
                             <div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
                           )}
                           <span>Показати ще</span>
                         </button>
+                        <span className="text-[11px] text-slate-400 dark:text-zinc-500 tabular-nums">
+                          Показано {products.length} з {totalCount.toLocaleString('uk-UA')}
+                        </span>
                       </div>
                     )}
                   </>
                 )}
 
-                {!loading && products.length === 0 && (
+                {!loading && !fetchError && products.length === 0 && (
                   <div className="text-center py-14 px-4 bg-white dark:bg-[#181b22] rounded-2xl">
                     <Package size={36} className="mx-auto text-slate-300 dark:text-zinc-600 mb-3" strokeWidth={1.5} />
                     <h3 className="text-base font-display font-bold text-slate-900 dark:text-white mb-1">

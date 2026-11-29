@@ -84,13 +84,13 @@ export const RecommendationCarousel: React.FC<RecommendationCarouselProps> = ({
               <article
                 key={product.id}
                 onClick={() => navigate(`/product/${product.id}`)}
-                className="group shrink-0 w-[162px] sm:w-[228px] snap-start bg-white dark:bg-[#181b22] rounded-2xl p-2.5 sm:p-3.5 flex flex-col cursor-pointer transition-shadow hover:shadow-sm"
+                className="group shrink-0 w-[166px] sm:w-[228px] snap-start bg-white dark:bg-[#181b22] border border-slate-200/75 dark:border-zinc-800/80 rounded-2xl p-2.5 sm:p-3.5 flex flex-col cursor-pointer transition-all duration-200 active:scale-[0.985] md:active:scale-100 md:hover:-translate-y-0.5 md:hover:shadow-[0_10px_28px_-10px_rgba(15,23,42,0.12)]"
               >
                 <div className="aspect-square bg-[#f7f8fa] dark:bg-[#1f232c] rounded-xl p-2.5 flex items-center justify-center overflow-hidden mb-2.5">
                   <img
                     src={cleanImg}
                     alt={product.name}
-                    className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                    className="w-full h-full object-contain md:group-hover:scale-105 transition-transform duration-300"
                     loading="lazy"
                     referrerPolicy="no-referrer"
                     onError={(e) => {
@@ -100,7 +100,13 @@ export const RecommendationCarousel: React.FC<RecommendationCarouselProps> = ({
                   />
                 </div>
 
-                <h4 className="text-xs sm:text-[13px] font-medium text-slate-800 dark:text-zinc-200 line-clamp-2 leading-snug min-h-[2.2rem] mb-2">
+                {(product.brand || product.category) && (
+                  <div className="text-[11px] text-slate-400 dark:text-zinc-500 truncate mb-0.5">
+                    {product.brand || product.category}
+                  </div>
+                )}
+
+                <h4 className="text-xs sm:text-[13px] font-medium text-slate-800 dark:text-zinc-200 line-clamp-2 leading-[1.35] min-h-[2.2rem] mb-2">
                   {product.name}
                 </h4>
 
@@ -113,13 +119,13 @@ export const RecommendationCarousel: React.FC<RecommendationCarouselProps> = ({
                     type="button"
                     onClick={(e) => handleAddToCart(product, e)}
                     aria-label="У кошик"
-                    className={`w-9 h-9 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center transition-colors cursor-pointer shrink-0 active:scale-95 ${
                       isAdded
                         ? 'bg-emerald-600 text-white'
                         : 'bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-[#222631] dark:text-zinc-200 dark:hover:bg-white dark:hover:text-slate-900 text-slate-700'
                     }`}
                   >
-                    {isAdded ? <Check size={15} /> : <ShoppingCart size={15} />}
+                    {isAdded ? <Check size={16} /> : <ShoppingCart size={16} />}
                   </button>
                 </div>
               </article>

@@ -7,17 +7,13 @@ import {
   User, 
   Eye, 
   EyeOff, 
-  ShieldCheck, 
-  Sparkles, 
   CheckCircle2, 
   AlertCircle, 
   ArrowRight,
   UserCheck,
-  Send,
   LogOut,
   ShoppingBag,
-  ExternalLink,
-  Smartphone
+  ArrowLeft
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { triggerHaptic } from '../lib/telegram';
@@ -51,8 +47,6 @@ export const Auth: React.FC = () => {
     loginWithGoogle, 
     loginWithTelegram,
     loginWithTelegramUsername,
-    loginAsAdmin, 
-    loginAsDemoCustomer,
     logout
   } = useAuth();
   
@@ -123,7 +117,7 @@ export const Auth: React.FC = () => {
     setSuccess('');
     setIsLoading(true);
     try {
-      const loggedUser = await loginWithGoogle(email || undefined, fullName || undefined);
+      const loggedUser = await loginWithGoogle();
       triggerHaptic('success');
       setSuccess('Успішний вхід через Google!');
       setTimeout(() => {
@@ -180,52 +174,14 @@ export const Auth: React.FC = () => {
     }
   };
 
-  const handleQuickAdminLogin = async () => {
-    setError('');
-    setSuccess('');
-    setIsLoading(true);
-    try {
-      const admin = await loginAsAdmin();
-      triggerHaptic('success');
-      setSuccess('Вхід як Головний Адміністратор виконано!');
-      setTimeout(() => {
-        navigate('/admin');
-      }, 500);
-    } catch (err: any) {
-      triggerHaptic('error');
-      setError(err?.message || 'Помилка швидкого входу адміністратора');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleQuickCustomerLogin = async () => {
-    setError('');
-    setSuccess('');
-    setIsLoading(true);
-    try {
-      await loginAsDemoCustomer();
-      triggerHaptic('success');
-      setSuccess('Вхід як тестовий покупець виконано!');
-      setTimeout(() => {
-        navigate('/profile');
-      }, 500);
-    } catch (err: any) {
-      triggerHaptic('error');
-      setError(err?.message || 'Помилка швидкого входу покупця');
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
   // If user is already authenticated
   if (user) {
     return (
-      <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 bg-gradient-to-b from-gray-50 via-white to-gray-50 dark:from-black dark:via-gray-950 dark:to-black transition-colors">
+      <div className="min-h-[calc(100vh-52px)] flex items-center justify-center px-3.5 py-6 bg-[#f5f6f8] dark:bg-[#111318] transition-colors">
         <motion.div 
-          initial={{ opacity: 0, scale: 0.95 }}
+          initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
-          className="max-w-md w-full bg-white dark:bg-gray-900 rounded-[32px] p-6 sm:p-10 shadow-2xl shadow-blue-500/5 dark:shadow-none border border-gray-100 dark:border-gray-800 text-center"
+          className="max-w-md w-full bg-white dark:bg-[#181b22] rounded-2xl p-5 sm:p-8 border border-slate-200/80 dark:border-zinc-800 text-center"
         >
           <div className="relative inline-block mb-4">
             <div className="w-20 h-20 bg-blue-600 text-white rounded-2xl flex items-center justify-center text-3xl font-black shadow-lg shadow-blue-600/20">
@@ -286,18 +242,27 @@ export const Auth: React.FC = () => {
   }
 
   return (
-    <div className="min-h-[85vh] flex items-center justify-center px-4 py-12 bg-gradient-to-b from-gray-50 via-white to-gray-50 dark:from-black dark:via-gray-950 dark:to-black transition-colors">
+    <div className="min-h-[calc(100vh-52px)] flex flex-col items-center justify-center px-3.5 py-5 sm:py-10 bg-[#f5f6f8] dark:bg-[#111318] transition-colors">
+      <div className="max-w-md w-full mb-3">
+        <Link
+          to="/"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-500 dark:text-zinc-400 hover:text-blue-600 transition-colors"
+        >
+          <ArrowLeft size={16} />
+          <span>До каталогу</span>
+        </Link>
+      </div>
       <motion.div 
-        initial={{ opacity: 0, y: 20 }}
+        initial={{ opacity: 0, y: 12 }}
         animate={{ opacity: 1, y: 0 }}
-        className="max-w-md w-full bg-white dark:bg-gray-900 rounded-[32px] p-6 sm:p-10 shadow-2xl shadow-blue-500/5 dark:shadow-none border border-gray-100 dark:border-gray-800"
+        className="max-w-md w-full bg-white dark:bg-[#181b22] rounded-2xl p-5 sm:p-8 border border-slate-200/80 dark:border-zinc-800"
       >
-        <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 mb-3 shadow-sm">
-            <UserCheck size={28} />
+        <div className="text-center mb-5">
+          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 mb-2.5">
+            <UserCheck size={24} />
           </div>
-          <h1 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight mb-2">
-            {isLogin ? 'Вхід в особистий кабінет' : 'Створення акаунту'}
+          <h1 className="text-2xl sm:text-3xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight mb-1.5">
+            {isLogin ? 'Вхід в кабінет' : 'Реєстрація'}
           </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400">
             {isTelegramWebApp 
@@ -587,48 +552,6 @@ export const Auth: React.FC = () => {
             )}
           </button>
         </form>
-
-        {/* Quick 1-Click Access Box */}
-        <div className="mt-8 pt-6 border-t border-gray-100 dark:border-gray-800">
-          <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-black text-gray-400 dark:text-gray-500 uppercase tracking-widest flex items-center gap-1.5">
-              <Sparkles size={14} className="text-amber-500" />
-              Швидкий вхід в 1 клік
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={handleQuickAdminLogin}
-              disabled={isLoading}
-              className="p-3 text-left bg-gradient-to-br from-amber-50 to-orange-50 dark:from-amber-950/20 dark:to-orange-950/20 border border-amber-200 dark:border-amber-900/50 rounded-2xl hover:border-amber-400 transition-all group active:scale-[0.98]"
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-black text-amber-800 dark:text-amber-300">Адміністратор</span>
-                <ShieldCheck size={14} className="text-amber-600 dark:text-amber-400" />
-              </div>
-              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                vajopyrto@gmail.com
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleQuickCustomerLogin}
-              disabled={isLoading}
-              className="p-3 text-left bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-950/20 dark:to-indigo-950/20 border border-blue-200 dark:border-blue-900/50 rounded-2xl hover:border-blue-400 transition-all group active:scale-[0.98]"
-            >
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-black text-blue-800 dark:text-blue-300">Покупець (демо)</span>
-                <User size={14} className="text-blue-600 dark:text-blue-400" />
-              </div>
-              <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                Олександр Коваленко
-              </p>
-            </button>
-          </div>
-        </div>
       </motion.div>
     </div>
   );

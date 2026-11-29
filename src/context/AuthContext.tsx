@@ -16,8 +16,6 @@ export interface AuthContextType {
   loginWithGoogle: (hintEmail?: string, hintName?: string) => Promise<AppUser>;
   loginWithTelegram: (customTgUser?: Partial<TelegramUser>) => Promise<AppUser>;
   loginWithTelegramUsername: (username: string, displayName?: string) => Promise<AppUser>;
-  loginAsAdmin: () => Promise<AppUser>;
-  loginAsDemoCustomer: () => Promise<AppUser>;
   logout: () => Promise<void>;
 }
 
@@ -96,13 +94,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const isAdmin = Boolean(
-    user && (
-      ADMIN_EMAILS.includes(user.email?.toLowerCase() || '') ||
-      user.role === 'admin' ||
-      user.email?.toLowerCase().includes('vajopyrto') ||
-      user.email?.toLowerCase().includes('admin@autoplumb') ||
-      user.telegramUsername?.toLowerCase() === 'vajopyrto'
-    )
+    user &&
+      user.authProvider !== 'telegram' &&
+      (ADMIN_EMAILS.includes(user.email?.toLowerCase() || '') || user.role === 'admin')
   );
 
   const loginWithEmail = async (email: string, password: string): Promise<AppUser> => {
@@ -135,18 +129,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return loggedIn;
   };
 
-  const loginAsAdmin = async (): Promise<AppUser> => {
-    const adminUser = await authService.loginAsAdmin();
-    setUser(adminUser);
-    return adminUser;
-  };
-
-  const loginAsDemoCustomer = async (): Promise<AppUser> => {
-    const customer = await authService.loginAsDemoCustomer();
-    setUser(customer);
-    return customer;
-  };
-
   const logout = async (): Promise<void> => {
     await authService.logout();
     setUser(null);
@@ -165,8 +147,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginWithGoogle, 
         loginWithTelegram,
         loginWithTelegramUsername,
-        loginAsAdmin, 
-        loginAsDemoCustomer, 
         logout 
       }}
     >

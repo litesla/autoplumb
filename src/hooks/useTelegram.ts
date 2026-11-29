@@ -51,7 +51,11 @@ export function useTelegram() {
 
     const handleBackClick = () => {
       triggerHaptic('light');
-      navigate(-1);
+      if (window.history.length > 1) {
+        navigate(-1);
+      } else {
+        navigate('/');
+      }
     };
 
     if (!isRoot) {

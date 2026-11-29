@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   Sparkles,
   AlertTriangle,
@@ -17,9 +17,12 @@ import {
   ShieldAlert,
   ChevronDown,
   AlertCircle,
+  Upload,
+  StopCircle,
+  X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { doc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { doc, writeBatch, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth, signInWithGoogle } from '../lib/firebase';
 import { supabase, invalidateProductsCache } from '../lib/supabaseClient';
@@ -33,6 +36,8 @@ interface AdminAiPhotoStudioProps {
   products: Product[];
   onProductUpdated: (updatedProduct: Product) => void;
   onBatchUpdated?: () => void;
+  preselectedIds?: (string | number)[];
+  onClearPreselected?: () => void;
 }
 
 const FIRESTORE_ADMIN_EMAILS = ['vajopyrto@gmail.com', 'pusistije@gmail.com'];
@@ -51,13 +56,59 @@ function parseSpecsObject(specs: any): Record<string, any> {
   return {};
 }
 
+async function compressImageFileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Не вдалося прочитати файл'));
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Файл не є коректним зображенням'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+        const maxDim = 800;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(String(e.target?.result || ''));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
+      };
+      img.src = String(e.target?.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   products,
   onProductUpdated,
   onBatchUpdated,
+  preselectedIds,
+  onClearPreselected,
 }) => {
-  const [selectedFilter, setSelectedFilter] = useState<'all_issues' | 'duplicate' | 'watermark' | 'offtopic' | 'missing' | 'good'>('all_issues');
+  const preselectedSet = useMemo(
+    () => new Set((preselectedIds || []).map((id) => String(id))),
+    [preselectedIds]
+  );
+  const [selectedFilter, setSelectedFilter] = useState<'selected' | 'all_issues' | 'duplicate' | 'watermark' | 'offtopic' | 'missing' | 'good'>(
+    () => (preselectedIds && preselectedIds.length > 0 ? 'selected' : 'all_issues')
+  );
   const [searchTerm, setSearchTerm] = useState('');
+  const stopBatchRef = useRef(false);
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [aiAnalysisResults, setAiAnalysisResults] = useState<Record<string, any>>({});
   const [aiErrorByProduct, setAiErrorByProduct] = useState<Record<string, string>>({});
@@ -130,6 +181,16 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   }, [loadFullCatalog]);
 
   const effectiveProducts = fullCatalogProducts && fullCatalogProducts.length > 0 ? fullCatalogProducts : products;
+
+  // Switch to 'selected' tab automatically when user enters Studio via "Аналіз фото (N)"
+  useEffect(() => {
+    if (preselectedSet.size > 0) {
+      setSelectedFilter('selected');
+      setSelectedProductIds(Array.from(preselectedSet));
+    } else if (selectedFilter === 'selected') {
+      setSelectedFilter('all_issues');
+    }
+  }, [preselectedSet]);
 
   // Reset visible pagination on filter or search change
   useEffect(() => {
@@ -211,7 +272,9 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   // Filtered view
   const filteredProducts = useMemo(() => {
     return auditedProducts.filter((item) => {
-      if (selectedFilter === 'all_issues') {
+      if (selectedFilter === 'selected') {
+        if (!preselectedSet.has(item.id)) return false;
+      } else if (selectedFilter === 'all_issues') {
         if (item.issue.type === 'good') return false;
       } else if (selectedFilter !== item.issue.type) {
         return false;
@@ -227,7 +290,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
 
       return true;
     });
-  }, [auditedProducts, selectedFilter, searchTerm]);
+  }, [auditedProducts, selectedFilter, searchTerm, preselectedSet]);
 
   const handleConnectGoogleAdmin = async (): Promise<boolean> => {
     setIsSigningInGoogle(true);
@@ -252,11 +315,61 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     }
   };
 
-  // Core authenticated Firestore writer (updates batches cleanly & invalidates cache)
+  // Build a Firestore-rule-compliant update payload for a product
+  const buildSafePhotoUpdatePayload = (
+    prod: any,
+    item: { id: string; imageUrl: string; markApproved?: boolean },
+    nowIso: string
+  ) => {
+    const payload: Record<string, any> = {
+      image: item.imageUrl,
+      image_url: item.imageUrl,
+      updated_at: serverTimestamp(),
+    };
+
+    let specsJson: string | undefined;
+    if (item.markApproved !== false) {
+      const specsObj = parseSpecsObject(prod?.specs);
+      specsObj.photoApproved = true;
+      specsObj.photoApprovedAt = nowIso;
+      specsJson = JSON.stringify(specsObj);
+      payload.specs = specsJson;
+    }
+
+    if (prod) {
+      if (typeof prod.name !== 'string' || prod.name.trim().length === 0) {
+        payload.name = `Товар ${String(item.id).slice(0, 40)}`;
+      } else if (prod.name.length >= 200) {
+        payload.name = prod.name.slice(0, 195);
+      }
+
+      const numPrice = Number(prod.price);
+      if (typeof prod.price !== 'number' || Number.isNaN(numPrice) || numPrice < 0) {
+        payload.price = !Number.isNaN(numPrice) && numPrice >= 0 ? numPrice : 0;
+      }
+
+      if (prod.type !== 'auto' && prod.type !== 'plumbing') {
+        payload.type = 'auto';
+      }
+
+      if ('brand' in prod && (typeof prod.brand !== 'string' || prod.brand.length >= 100)) {
+        payload.brand = String(prod.brand ?? '').slice(0, 95);
+      }
+
+      if ('category' in prod && (typeof prod.category !== 'string' || prod.category.length >= 100)) {
+        payload.category = String(prod.category ?? '').slice(0, 95);
+      }
+    }
+
+    return { payload, specsJson };
+  };
+
+  // Core authenticated Firestore writer (updates safely in batches, isolates bad docs, supports stop & quota recovery)
   const persistPhotoUpdatesToFirestore = async (
     updates: Array<{ id: string; imageUrl: string; markApproved?: boolean }>
-  ): Promise<number> => {
+  ): Promise<{ savedCount: number; stopped: boolean; skippedCount: number }> => {
     setAnalysisError(null);
+    stopBatchRef.current = false;
 
     if (!hasFirestoreWriteAuth) {
       const ok = await handleConnectGoogleAdmin();
@@ -270,102 +383,121 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     const productById = new Map<string, any>();
     effectiveProducts.forEach((p: any) => productById.set(String(p.id), p));
 
-    const BATCH_LIMIT = 250;
+    const BATCH_LIMIT = 100;
     let savedCount = 0;
+    let skippedCount = 0;
+    let stopped = false;
+    let fatalError: string | null = null;
     const nowIso = new Date().toISOString();
-    const updatedProductsMap = new Map<string, { imageUrl: string; specsJson?: string }>();
+    const committedMap = new Map<string, { imageUrl: string; specsJson?: string }>();
 
     for (let i = 0; i < updates.length; i += BATCH_LIMIT) {
+      if (stopBatchRef.current) {
+        stopped = true;
+        break;
+      }
+
       const slice = updates.slice(i, i + BATCH_LIMIT);
       const batch = writeBatch(db);
+      const pendingSlice: Array<{ id: string; imageUrl: string; specsJson?: string; payload: Record<string, any> }> = [];
 
       for (const item of slice) {
         const prod = productById.get(String(item.id));
-        const ref = doc(db, 'products', String(item.id));
-
-        const payload: Record<string, any> = {
-          image: item.imageUrl,
-          image_url: item.imageUrl,
-          updated_at: serverTimestamp(),
-        };
-
-        let specsJson: string | undefined;
-        if (item.markApproved !== false) {
-          const specsObj = parseSpecsObject(prod?.specs);
-          specsObj.photoApproved = true;
-          specsObj.photoApprovedAt = nowIso;
-          specsJson = JSON.stringify(specsObj);
-          payload.specs = specsJson;
-        }
-
-        // Ensure legacy imported docs satisfy firestore.rules isValidProduct constraints
-        if (prod) {
-          if (typeof prod.name === 'string' && prod.name.length >= 200) {
-            payload.name = prod.name.slice(0, 195);
-          }
-          if (typeof prod.brand === 'string' && prod.brand.length >= 100) {
-            payload.brand = prod.brand.slice(0, 95);
-          }
-          if (typeof prod.category === 'string' && prod.category.length >= 100) {
-            payload.category = prod.category.slice(0, 95);
-          }
-          if (prod.type !== 'auto' && prod.type !== 'plumbing') {
-            payload.type = 'auto';
-          }
-        }
-
-        batch.update(ref, payload);
-        updatedProductsMap.set(String(item.id), { imageUrl: item.imageUrl, specsJson });
+        const { payload, specsJson } = buildSafePhotoUpdatePayload(prod, item, nowIso);
+        batch.update(doc(db, 'products', String(item.id)), payload);
+        pendingSlice.push({ id: String(item.id), imageUrl: item.imageUrl, specsJson, payload });
       }
 
-      await batch.commit();
-      savedCount += slice.length;
-      setBatchProgress(Math.round((savedCount / updates.length) * 100));
+      try {
+        await batch.commit();
+        for (const entry of pendingSlice) {
+          committedMap.set(entry.id, { imageUrl: entry.imageUrl, specsJson: entry.specsJson });
+        }
+        savedCount += pendingSlice.length;
+      } catch (batchErr: any) {
+        const errText = String(batchErr?.code || batchErr?.message || '').toLowerCase();
+        if (errText.includes('resource-exhausted') || errText.includes('quota')) {
+          fatalError = `Досягнуто ліміту записів Firestore (Quota). Встигли зберегти ${savedCount} з ${updates.length} товарів.`;
+          break;
+        }
+
+        // Fall back to single-document writes so one malformed legacy document does not block the whole chunk
+        for (const entry of pendingSlice) {
+          if (stopBatchRef.current) {
+            stopped = true;
+            break;
+          }
+          try {
+            await updateDoc(doc(db, 'products', entry.id), entry.payload);
+            committedMap.set(entry.id, { imageUrl: entry.imageUrl, specsJson: entry.specsJson });
+            savedCount++;
+          } catch (singleErr: any) {
+            const singleMsg = String(singleErr?.code || singleErr?.message || '').toLowerCase();
+            if (singleMsg.includes('resource-exhausted') || singleMsg.includes('quota')) {
+              fatalError = `Досягнуто ліміту записів Firestore (Quota). Встигли зберегти ${savedCount} з ${updates.length} товарів.`;
+              break;
+            }
+            skippedCount++;
+          }
+        }
+        if (fatalError || stopped) break;
+      }
+
+      setBatchProgress(Math.round(((savedCount + skippedCount) / updates.length) * 100));
       setBatchStatusText(`Збережено ${savedCount} з ${updates.length} товарів...`);
     }
 
-    // Update local fullCatalogProducts state & parent state immediately
-    setFullCatalogProducts((prev) =>
-      prev
-        ? prev.map((p: any) => {
-            const patch = updatedProductsMap.get(String(p.id));
-            if (!patch) return p;
-            return {
-              ...p,
-              image: patch.imageUrl,
-              image_url: patch.imageUrl,
-              raw_image_url: patch.imageUrl,
-              ...(patch.specsJson ? { specs: patch.specsJson } : {}),
-            };
-          })
-        : prev
-    );
+    if (committedMap.size > 0) {
+      setFullCatalogProducts((prev) =>
+        prev
+          ? prev.map((p: any) => {
+              const patch = committedMap.get(String(p.id));
+              if (!patch) return p;
+              return {
+                ...p,
+                image: patch.imageUrl,
+                image_url: patch.imageUrl,
+                raw_image_url: patch.imageUrl,
+                ...(patch.specsJson ? { specs: patch.specsJson } : {}),
+              };
+            })
+          : prev
+      );
 
-    const nextApproved = new Set(approvedSet);
-    updatedProductsMap.forEach((patch, id) => {
-      nextApproved.add(id);
-      const targetProd = products.find((p) => String(p.id) === id);
-      if (targetProd) {
-        onProductUpdated({
-          ...targetProd,
-          image: patch.imageUrl,
-          image_url: patch.imageUrl,
-          raw_image_url: patch.imageUrl,
-          ...(patch.specsJson ? { specs: patch.specsJson } : {}),
-        } as any);
+      const nextApproved = new Set(approvedSet);
+      committedMap.forEach((patch, id) => {
+        nextApproved.add(id);
+        const targetProd = products.find((p) => String(p.id) === id);
+        if (targetProd) {
+          onProductUpdated({
+            ...targetProd,
+            image: patch.imageUrl,
+            image_url: patch.imageUrl,
+            raw_image_url: patch.imageUrl,
+            ...(patch.specsJson ? { specs: patch.specsJson } : {}),
+          } as any);
+        }
+      });
+      setApprovedSet(nextApproved);
+      try {
+        localStorage.setItem('autoplumb_approved_photos', JSON.stringify(Array.from(nextApproved)));
+      } catch {}
+
+      await invalidateProductsCache();
+      if (onBatchUpdated && committedMap.size > 5) {
+        await onBatchUpdated();
       }
-    });
-    setApprovedSet(nextApproved);
-    try {
-      localStorage.setItem('autoplumb_approved_photos', JSON.stringify(Array.from(nextApproved)));
-    } catch {}
-
-    await invalidateProductsCache();
-    if (onBatchUpdated && updates.length > 5) {
-      await onBatchUpdated();
     }
 
-    return savedCount;
+    if (fatalError) {
+      throw new Error(fatalError);
+    }
+
+    if (savedCount === 0 && skippedCount > 0) {
+      throw new Error('Не вдалося оновити вибрані товари в Firestore. Перевірте авторизацію адміна.');
+    }
+
+    return { savedCount, stopped, skippedCount };
   };
 
   // Save approved status to localStorage and Firestore
@@ -459,8 +591,12 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
       }
 
       if (updates.length > 0) {
-        const saved = await persistPhotoUpdatesToFirestore(updates);
-        setAnalysisToast(`Оновлено ${saved} вибраних товарів у базі даних Firestore!`);
+        const { savedCount, stopped } = await persistPhotoUpdatesToFirestore(updates);
+        setAnalysisToast(
+          stopped
+            ? `Зупинено: встигли оновити ${savedCount} вибраних товарів у Firestore.`
+            : `Оновлено ${savedCount} вибраних товарів у базі даних Firestore!`
+        );
         setTimeout(() => setAnalysisToast(null), 6000);
       }
 
@@ -534,8 +670,13 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
         markApproved: true,
       }));
 
-      const savedCount = await persistPhotoUpdatesToFirestore(updates);
-      setAnalysisToast(`Успішно виправлено та збережено ${savedCount} фото товарів у Firestore!`);
+      const { savedCount, stopped, skippedCount } = await persistPhotoUpdatesToFirestore(updates);
+      const skipNote = skippedCount > 0 ? ` (${skippedCount} пропущено)` : '';
+      setAnalysisToast(
+        stopped
+          ? `Операцію зупинено. Встигли зберегти ${savedCount} фото${skipNote}.`
+          : `Успішно виправлено та збережено ${savedCount} фото товарів у Firestore${skipNote}!`
+      );
     } catch (e: any) {
       console.error('Auto fix error:', e);
       setAnalysisError(e?.message || 'Помилка під час автоматичного виправлення фото.');
@@ -622,6 +763,19 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
               </span>
             </button>
 
+            {(isAutoFixingAll || isApplyingBatch) && (
+              <button
+                onClick={() => {
+                  stopBatchRef.current = true;
+                  setBatchStatusText('Зупинка після поточного пакету...');
+                }}
+                className="inline-flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white font-bold px-4 py-3 rounded-2xl shadow-lg transition-all cursor-pointer text-sm"
+              >
+                <StopCircle size={17} />
+                <span>Зупинити</span>
+              </button>
+            )}
+
             {analysisToast && (
               <motion.div
                 initial={{ opacity: 0, y: 10 }}
@@ -657,6 +811,36 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           )}
         </div>
       </div>
+
+      {/* Preselected from Products Banner */}
+      {preselectedSet.size > 0 && (
+        <div className="bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-blue-900 dark:text-blue-200">
+            <Sparkles size={16} className="text-blue-600 shrink-0" />
+            <span>Вибрано з таблиці товарів: {preselectedSet.size} позицій</span>
+            {selectedFilter !== 'selected' && (
+              <button
+                onClick={() => setSelectedFilter('selected')}
+                className="ml-2 px-2.5 py-1 bg-blue-600 text-white rounded-lg text-xs font-bold cursor-pointer hover:bg-blue-700"
+              >
+                Показати вибрані
+              </button>
+            )}
+          </div>
+          {onClearPreselected && (
+            <button
+              onClick={() => {
+                onClearPreselected();
+                setSelectedFilter('all_issues');
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-white dark:bg-gray-800 border border-blue-200 dark:border-blue-700 rounded-lg text-xs font-bold text-blue-700 dark:text-blue-300 hover:bg-blue-100 cursor-pointer"
+            >
+              <X size={13} />
+              <span>Показати весь каталог</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Diagnostics Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -1030,28 +1214,54 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                     </button>
                   </div>
 
-                  {/* Inline Manual URL Input */}
+                  {/* Inline Manual URL & Direct File Upload Input */}
                   {editingImageProductId === item.id && (
-                    <div className="pt-2 flex items-center gap-2 animate-slide-in">
-                      <input
-                        type="url"
-                        placeholder="Вставте пряме посилання на фотографію (https://...)"
-                        value={customImageUrlInput}
-                        onChange={(e) => setCustomImageUrlInput(e.target.value)}
-                        className="flex-1 px-3 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
-                      />
-                      <button
-                        onClick={() => {
-                          if (customImageUrlInput) {
-                            handleApplyNewPhoto(item.id, customImageUrlInput);
-                            setEditingImageProductId(null);
-                          }
-                        }}
-                        disabled={!customImageUrlInput}
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs disabled:opacity-50 cursor-pointer"
-                      >
-                        Зберегти
-                      </button>
+                    <div className="pt-2 space-y-2 animate-slide-in">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="url"
+                          placeholder="Вставте пряме посилання на фотографію (https://...)"
+                          value={customImageUrlInput}
+                          onChange={(e) => setCustomImageUrlInput(e.target.value)}
+                          className="flex-1 px-3 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
+                        />
+                        <label
+                          className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 font-bold rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer shrink-0"
+                          title="Завантажити фото з телефону або комп'ютера"
+                        >
+                          <Upload size={12} />
+                          <span>Файл</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              try {
+                                const dataUrl = await compressImageFileToDataUrl(file);
+                                await handleApplyNewPhoto(item.id, dataUrl);
+                                setEditingImageProductId(null);
+                              } catch (err: any) {
+                                setAnalysisError(err?.message || 'Помилка завантаження файлу');
+                              }
+                            }}
+                          />
+                        </label>
+                        <button
+                          onClick={() => {
+                            if (customImageUrlInput) {
+                              handleApplyNewPhoto(item.id, customImageUrlInput);
+                              setEditingImageProductId(null);
+                            }
+                          }}
+                          disabled={!customImageUrlInput}
+                          className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          Зберегти
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>

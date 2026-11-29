@@ -1,11 +1,11 @@
 import React from 'react';
 import { useCompare } from '../context/CompareContext';
-import { ProductCard } from '../components/ProductCard';
 import { useCart } from '../context/CartContext';
 import { ArrowLeft, X, ShoppingBag, Scale, Trash2 } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
+import { triggerHaptic } from '../lib/telegram';
 
 const getFirstProductImage = (imgStr?: string, product?: any) => {
   if (product) return getSanitizedProductImage(product);
@@ -20,95 +20,125 @@ export const ComparePage: React.FC = () => {
   const navigate = useNavigate();
 
   return (
-    <div className="min-h-screen bg-gray-50 pt-24 pb-12">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <button 
-          onClick={() => navigate(-1)}
-          className="flex items-center space-x-2 text-gray-500 hover:text-blue-600 transition-colors mb-8 group"
+    <div className="min-h-[calc(100vh-52px)] bg-[#f5f6f8] dark:bg-[#111318] py-4 sm:py-10 pb-24 md:pb-14 transition-colors">
+      <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
+        <button
+          type="button"
+          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
+          className="hidden md:inline-flex items-center gap-2 text-slate-500 dark:text-zinc-400 hover:text-blue-600 transition-colors mb-5 group cursor-pointer"
         >
-          <ArrowLeft size={20} className="group-hover:-translate-x-1 transition-transform" />
-          <span className="font-medium">Назад</span>
+          <ArrowLeft size={18} className="group-hover:-translate-x-1 transition-transform" />
+          <span className="font-medium text-sm">Назад</span>
         </button>
 
-        <div className="flex items-center justify-between mb-12">
+        <div className="flex items-center justify-between gap-3 mb-5 sm:mb-8">
           <div>
-            <h1 className="text-4xl font-black text-gray-900 tracking-tight mb-2">Порівняння товарів</h1>
-            <p className="text-gray-500 font-medium">Порівняйте характеристики та оберіть найкраще</p>
+            <h1 className="text-xl sm:text-3xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight">
+              Порівняння
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
+              Порівняйте характеристики та ціну
+            </p>
           </div>
           {compareList.length > 0 && (
-            <button 
+            <button
+              type="button"
               onClick={clearCompare}
-              className="flex items-center space-x-2 px-6 py-3 bg-white border border-gray-200 rounded-2xl text-gray-600 font-bold hover:text-red-600 hover:border-red-100 hover:bg-red-50/30 transition-all shadow-sm active:scale-95"
+              className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 bg-white dark:bg-[#181b22] border border-slate-200 dark:border-zinc-800 rounded-xl text-xs font-bold text-slate-600 dark:text-zinc-300 hover:text-rose-500 transition-all active:scale-95 shrink-0 cursor-pointer"
             >
-              <Trash2 size={18} />
-              <span>Очистити список</span>
+              <Trash2 size={15} />
+              <span>Очистити</span>
             </button>
           )}
         </div>
 
         {compareList.length === 0 ? (
-          <motion.div 
-            initial={{ opacity: 0, y: 20 }}
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
-            className="bg-white rounded-[40px] p-16 text-center shadow-xl shadow-gray-200/50"
+            className="bg-white dark:bg-[#181b22] border border-slate-200/80 dark:border-zinc-800 rounded-2xl p-8 sm:p-14 text-center"
           >
-            <div className="w-24 h-24 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-6">
-              <Scale size={48} className="text-gray-200" />
+            <div className="w-16 h-16 bg-slate-100 dark:bg-zinc-800 rounded-2xl flex items-center justify-center mx-auto mb-4">
+              <Scale size={28} className="text-slate-300 dark:text-zinc-600" />
             </div>
-            <h2 className="text-2xl font-black text-gray-900 mb-4">Ваш список порівняння порожній</h2>
-            <p className="text-gray-500 mb-8 max-w-md mx-auto font-medium">
-              Додавайте товари до порівняння, щоб краще зрозуміти їхні переваги та обрати ідеальний варіант.
+            <h2 className="text-lg sm:text-2xl font-display font-bold text-slate-900 dark:text-white mb-2">
+              Список порівняння порожній
+            </h2>
+            <p className="text-xs sm:text-sm text-slate-500 dark:text-zinc-400 mb-6 max-w-md mx-auto">
+              Додавайте товари до порівняння, щоб швидко порівняти ціну та характеристики.
             </p>
-            <Link 
-              to="/" 
-              className="inline-flex items-center space-x-3 bg-blue-600 text-white px-8 py-4 rounded-2xl font-black hover:bg-blue-700 transition-all shadow-lg shadow-blue-600/20 active:scale-95"
+            <Link
+              to="/"
+              className="min-h-[44px] inline-flex items-center gap-2 bg-blue-600 text-white px-6 py-3 rounded-xl font-bold text-sm hover:bg-blue-700 transition-all active:scale-95"
             >
-              <ShoppingBag size={20} />
-              <span>Перейти до покупок</span>
+              <ShoppingBag size={18} />
+              <span>Перейти до каталогу</span>
             </Link>
           </motion.div>
         ) : (
-          <div className="bg-white rounded-[40px] shadow-xl shadow-gray-200/50 overflow-hidden border border-gray-100">
+          <div className="bg-white dark:bg-[#181b22] rounded-2xl border border-slate-200/80 dark:border-zinc-800 overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full border-collapse">
                 <thead>
                   <tr>
-                    <th className="p-8 text-left bg-gray-50/50 border-b border-gray-100 min-w-[200px]">
-                      <span className="text-xs font-black uppercase tracking-widest text-gray-400">Характеристика</span>
+                    <th className="sticky left-0 z-10 p-3 sm:p-6 text-left bg-slate-50 dark:bg-[#1f232c] border-b border-r border-slate-100 dark:border-zinc-800 min-w-[115px] sm:min-w-[190px] align-bottom">
+                      <span className="text-[10px] sm:text-xs font-bold uppercase tracking-wider text-slate-400 dark:text-zinc-400">
+                        Параметр
+                      </span>
                     </th>
                     {compareList.map(product => (
-                      <th key={product.id} className="p-8 border-b border-gray-100 min-w-[300px] relative group">
-                        <button 
+                      <th
+                        key={product.id}
+                        className="p-3 sm:p-6 border-b border-slate-100 dark:border-zinc-800 min-w-[168px] sm:min-w-[260px] relative align-top"
+                      >
+                        <button
+                          type="button"
                           onClick={() => removeFromCompare(product.id)}
-                          className="absolute top-4 right-4 p-2 bg-gray-100 text-gray-400 rounded-xl hover:bg-red-500 hover:text-white transition-all active:scale-90 opacity-0 group-hover:opacity-100"
+                          aria-label="Видалити з порівняння"
+                          className="absolute top-2.5 right-2.5 w-8 h-8 flex items-center justify-center bg-slate-100 dark:bg-zinc-800 text-slate-500 dark:text-zinc-300 rounded-lg hover:bg-rose-500 hover:text-white transition-all active:scale-90 cursor-pointer"
                         >
-                          <X size={16} />
+                          <X size={15} />
                         </button>
                         <div className="text-left">
                           <Link to={`/product/${product.id}`} className="block group/item">
-                            <div className="aspect-square bg-gray-50 rounded-2xl mb-4 overflow-hidden">
-                              <img 
-                                src={getFirstProductImage(product.image, product)} 
+                            <div className="aspect-square bg-slate-50 dark:bg-[#111318] rounded-xl mb-3 overflow-hidden border border-slate-100 dark:border-zinc-800">
+                              <img
+                                src={getFirstProductImage(product.image, product)}
                                 alt={product.name}
-                                className="w-full h-full object-cover group-hover/item:scale-110 transition-transform duration-500"
+                                className="w-full h-full object-contain p-2 group-hover/item:scale-105 transition-transform duration-300"
                                 referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  const fallback = getCuratedFallback(product.name, product.type, product.category, product.id);
+                                onError={e => {
+                                  const fallback = getCuratedFallback(
+                                    product.name,
+                                    product.type,
+                                    product.category,
+                                    product.id
+                                  );
                                   if (e.currentTarget.src !== fallback) {
                                     e.currentTarget.src = fallback;
                                   }
                                 }}
                               />
                             </div>
-                            <div className="text-[10px] font-black uppercase tracking-widest text-blue-500 mb-1">{product.brand}</div>
-                            <h3 className="text-lg font-bold text-gray-900 mb-4 line-clamp-2 min-h-[3.5rem] group-hover/item:text-blue-600 transition-colors">{product.name}</h3>
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400 mb-0.5 truncate">
+                              {product.brand || product.category}
+                            </div>
+                            <h3 className="text-xs sm:text-sm font-bold text-slate-900 dark:text-white mb-2 line-clamp-2 min-h-[2.2rem] group-hover/item:text-blue-600 transition-colors">
+                              {product.name}
+                            </h3>
                           </Link>
-                          <div className="text-2xl font-black text-blue-600 mb-6">{product.price.toLocaleString()} грн</div>
-                          <button 
-                            onClick={() => addItem(product)}
-                            className="w-full bg-gray-900 text-white py-4 rounded-2xl font-black hover:bg-blue-600 transition-all active:scale-95 flex items-center justify-center space-x-2"
+                          <div className="text-base sm:text-xl font-display font-extrabold text-blue-600 dark:text-blue-400 mb-3 tabular-nums">
+                            {product.price.toLocaleString('uk-UA')} грн
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              triggerHaptic('medium');
+                              addItem(product);
+                            }}
+                            className="w-full min-h-[40px] bg-slate-900 dark:bg-blue-600 text-white py-2 px-3 rounded-xl font-bold text-xs hover:bg-blue-600 transition-all active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                           >
-                            <ShoppingBag size={18} />
+                            <ShoppingBag size={14} />
                             <span>В кошик</span>
                           </button>
                         </div>
@@ -116,32 +146,44 @@ export const ComparePage: React.FC = () => {
                     ))}
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="text-xs sm:text-sm">
                   <tr>
-                    <td className="p-8 font-bold text-gray-900 bg-gray-50/50 border-b border-gray-100">Категорія</td>
+                    <td className="sticky left-0 z-10 p-3 sm:p-5 font-bold text-slate-800 dark:text-zinc-200 bg-slate-50 dark:bg-[#1f232c] border-b border-r border-slate-100 dark:border-zinc-800">
+                      Категорія
+                    </td>
                     {compareList.map(product => (
-                      <td key={product.id} className="p-8 text-gray-600 border-b border-gray-100">{product.category}</td>
+                      <td key={product.id} className="p-3 sm:p-5 text-slate-600 dark:text-zinc-300 border-b border-slate-100 dark:border-zinc-800">
+                        {product.category}
+                      </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="p-8 font-bold text-gray-900 bg-gray-50/50 border-b border-gray-100">Бренд</td>
+                    <td className="sticky left-0 z-10 p-3 sm:p-5 font-bold text-slate-800 dark:text-zinc-200 bg-slate-50 dark:bg-[#1f232c] border-b border-r border-slate-100 dark:border-zinc-800">
+                      Бренд
+                    </td>
                     {compareList.map(product => (
-                      <td key={product.id} className="p-8 text-gray-600 border-b border-gray-100">{product.brand || '—'}</td>
+                      <td key={product.id} className="p-3 sm:p-5 text-slate-600 dark:text-zinc-300 border-b border-slate-100 dark:border-zinc-800">
+                        {product.brand || '—'}
+                      </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="p-8 font-bold text-gray-900 bg-gray-50/50 border-b border-gray-100">Тип</td>
+                    <td className="sticky left-0 z-10 p-3 sm:p-5 font-bold text-slate-800 dark:text-zinc-200 bg-slate-50 dark:bg-[#1f232c] border-b border-r border-slate-100 dark:border-zinc-800">
+                      Розділ
+                    </td>
                     {compareList.map(product => (
-                      <td key={product.id} className="p-8 text-gray-600 border-b border-gray-100">
+                      <td key={product.id} className="p-3 sm:p-5 text-slate-600 dark:text-zinc-300 border-b border-slate-100 dark:border-zinc-800">
                         {product.type === 'auto' ? 'Автотовари' : 'Сантехніка'}
                       </td>
                     ))}
                   </tr>
                   <tr>
-                    <td className="p-8 font-bold text-gray-900 bg-gray-50/50 border-b border-gray-100 align-top">Опис</td>
+                    <td className="sticky left-0 z-10 p-3 sm:p-5 font-bold text-slate-800 dark:text-zinc-200 bg-slate-50 dark:bg-[#1f232c] border-r border-slate-100 dark:border-zinc-800 align-top">
+                      Опис
+                    </td>
                     {compareList.map(product => (
-                      <td key={product.id} className="p-8 text-gray-500 border-b border-gray-100 text-sm leading-relaxed">
-                        <div className="line-clamp-6">{product.description}</div>
+                      <td key={product.id} className="p-3 sm:p-5 text-slate-500 dark:text-zinc-400 text-xs leading-relaxed align-top">
+                        <div className="line-clamp-5">{product.description || '—'}</div>
                       </td>
                     ))}
                   </tr>

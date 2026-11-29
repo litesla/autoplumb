@@ -1,10 +1,21 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCart } from '../context/CartContext';
 import { useNavigate, Link } from 'react-router-dom';
-import { Truck, CreditCard, Phone, MapPin, User, Check, ArrowLeft, ShieldCheck, AlertCircle } from 'lucide-react';
+import {
+  Truck,
+  CreditCard,
+  User,
+  ArrowLeft,
+  ShieldCheck,
+  AlertCircle,
+  ChevronDown,
+  ShoppingBag,
+  MapPin
+} from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
 import { auth } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
+import { triggerHaptic } from '../lib/telegram';
 
 export const CheckoutPage: React.FC = () => {
   const { items, total, clearCart } = useCart();
@@ -20,37 +31,86 @@ export const CheckoutPage: React.FC = () => {
     comment: '',
     agreed: true
   });
+  const [savedAddresses, setSavedAddresses] = useState<string[]>([]);
+  const [isSummaryExpanded, setIsSummaryExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  React.useEffect(() => {
+  useEffect(() => {
     if (user) {
       setFormData(prev => ({
         ...prev,
         fullName: prev.fullName || user.displayName || '',
         phone: prev.phone || user.phoneNumber || ''
       }));
+
+      const loadSavedProfile = async () => {
+        try {
+          const { data } = await supabase
+            .from('user_profiles')
+            .select('full_name, phone, address, saved_addresses')
+            .eq('id', user.uid)
+            .single();
+          if (data) {
+            setFormData(prev => ({
+              ...prev,
+              fullName: prev.fullName || data.full_name || '',
+              phone: prev.phone || data.phone || '',
+              address: prev.address || data.address || ''
+            }));
+            if (Array.isArray(data.saved_addresses)) {
+              setSavedAddresses(data.saved_addresses);
+            }
+          }
+        } catch {}
+      };
+      loadSavedProfile();
     }
   }, [user]);
 
+  const totalCount = items.reduce((acc, i) => acc + i.quantity, 0);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.agreed) {
-      alert('Будь ласка, погодьтеся з умовами використання та політикою конфіденційності');
+    setNotice(null);
+
+    if (!formData.fullName.trim()) {
+      triggerHaptic('error');
+      setNotice('Будь ласка, вкажіть ваше прізвище та ім\'я');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
-    if (!formData.phone.trim() || formData.phone.trim().length < 10) {
-      alert('Будь ласка, вкажіть коректний номер телефону (наприклад: +380 67 123 45 67)');
+    if (!formData.phone.trim() || formData.phone.trim().replace(/\D/g, '').length < 9) {
+      triggerHaptic('error');
+      setNotice('Будь ласка, вкажіть коректний номер телефону (наприклад: +380 67 123 45 67)');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (formData.deliveryMethod !== 'pickup' && (!formData.city.trim() || !formData.address.trim())) {
+      triggerHaptic('error');
+      setNotice('Будь ласка, вкажіть місто та номер відділення або адресу доставки');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+
+    if (!formData.agreed) {
+      triggerHaptic('error');
+      setNotice('Будь ласка, погодьтеся з умовами використання та політикою конфіденційності');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
 
     setLoading(true);
-    setNotice(null);
+    triggerHaptic('medium');
 
-    const deliveryMethodLabel = 
-      formData.deliveryMethod === 'nova_poshta' ? 'Нова Пошта' :
-      formData.deliveryMethod === 'ukrposhta' ? 'Укрпошта' : 'Самовивіз зі складу';
+    const deliveryMethodLabel =
+      formData.deliveryMethod === 'nova_poshta'
+        ? 'Нова Пошта'
+        : formData.deliveryMethod === 'ukrposhta'
+        ? 'Укрпошта'
+        : 'Самовивіз зі складу';
 
     const fullDeliveryInfo = [
       formData.city ? `Місто: ${formData.city}` : '',
@@ -58,7 +118,9 @@ export const CheckoutPage: React.FC = () => {
       `Адреса/відділення: ${formData.address || 'Самовивіз'}`,
       formData.fullName ? `Одержувач: ${formData.fullName}` : '',
       formData.comment ? `Коментар: ${formData.comment}` : ''
-    ].filter(Boolean).join('\n');
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const generatedOrderId = Date.now();
 
@@ -75,10 +137,8 @@ export const CheckoutPage: React.FC = () => {
     let confirmedId: string | number = generatedOrderId;
 
     try {
-      // 1. Try insert with customer_name
       let { data, error } = await supabase.from('orders').insert(orderPayload).select().single();
 
-      // 2. If table doesn't have customer_name column, retry without it
       if (error && error.message && error.message.includes('customer_name')) {
         const fallbackPayload = {
           items: JSON.stringify(items),
@@ -100,7 +160,6 @@ export const CheckoutPage: React.FC = () => {
       console.warn('Supabase order creation note:', err);
     }
 
-    // Always store in local orders backup so the order can never be lost!
     try {
       const existing = JSON.parse(localStorage.getItem('local_user_orders') || '[]');
       const newLocalOrder = {
@@ -120,22 +179,25 @@ export const CheckoutPage: React.FC = () => {
 
     clearCart();
     setLoading(false);
+    triggerHaptic('success');
     navigate(`/order-tracking/${confirmedId}`);
   };
 
   if (items.length === 0) {
     return (
-      <div className="min-h-[70vh] flex flex-col items-center justify-center text-center p-6 bg-slate-50 dark:bg-black transition-colors">
-        <div className="w-20 h-20 bg-blue-50 dark:bg-zinc-800/80 rounded-3xl flex items-center justify-center mb-5 text-blue-600 dark:text-blue-400">
-          <Truck size={36} />
+      <div className="min-h-[75vh] flex flex-col items-center justify-center text-center p-6 bg-[#f5f6f8] dark:bg-[#111318] transition-colors">
+        <div className="w-16 h-16 bg-blue-50 dark:bg-zinc-800/80 rounded-2xl flex items-center justify-center mb-4 text-blue-600 dark:text-blue-400">
+          <Truck size={30} />
         </div>
-        <h2 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mb-3">Ваш кошик порожній</h2>
+        <h2 className="text-xl sm:text-3xl font-display font-extrabold text-slate-900 dark:text-white mb-2">
+          Ваш кошик порожній
+        </h2>
         <p className="text-sm text-slate-500 dark:text-zinc-400 max-w-sm mb-6">
           Виберіть автозапчастини або сантехніку в каталозі, щоб оформити замовлення.
         </p>
-        <Link 
-          to="/" 
-          className="px-6 py-3.5 bg-blue-600 text-white rounded-xl font-bold shadow-lg shadow-blue-600/20 hover:bg-blue-700 active:scale-95 transition-all"
+        <Link
+          to="/"
+          className="min-h-[44px] inline-flex items-center px-6 py-3 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700 active:scale-95 transition-all"
         >
           Перейти до каталогу
         </Link>
@@ -144,41 +206,103 @@ export const CheckoutPage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-black py-8 sm:py-12 pb-24 md:pb-14 transition-colors">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6">
-        {/* Back link */}
+    <div className="min-h-screen bg-[#f5f6f8] dark:bg-[#111318] py-4 sm:py-10 pb-28 lg:pb-14 transition-colors">
+      <div className="max-w-6xl mx-auto px-3.5 sm:px-6">
+        {/* Desktop Back link */}
         <button
-          onClick={() => navigate(-1)}
-          className="inline-flex items-center gap-2 text-slate-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors mb-6 text-sm font-semibold cursor-pointer"
+          type="button"
+          onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
+          className="hidden md:inline-flex items-center gap-2 text-slate-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors mb-5 text-sm font-semibold cursor-pointer"
         >
           <ArrowLeft size={16} />
           <span>Назад до покупок</span>
         </button>
 
-        <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white mb-8 tracking-tight">
+        <h1 className="hidden md:block text-3xl font-display font-extrabold text-slate-900 dark:text-white mb-6 tracking-tight">
           Оформлення замовлення
         </h1>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Mobile Collapsible Order Summary at Top */}
+        <div className="lg:hidden mb-4 bg-white dark:bg-[#181b22] rounded-2xl border border-slate-200/80 dark:border-zinc-800 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setIsSummaryExpanded(prev => !prev)}
+            className="w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-left"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <ShoppingBag size={17} />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-slate-900 dark:text-white">
+                  Ваше замовлення ({totalCount} шт)
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                  {isSummaryExpanded ? 'Натисніть, щоб згорнути' : 'Переглянути товари'}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-base font-display font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">
+                {total.toLocaleString('uk-UA')} ₴
+              </span>
+              <ChevronDown
+                size={18}
+                className={`text-slate-400 transition-transform ${isSummaryExpanded ? 'rotate-180' : ''}`}
+              />
+            </div>
+          </button>
+
+          {isSummaryExpanded && (
+            <div className="px-4 pb-4 pt-2 border-t border-slate-100 dark:border-zinc-800 space-y-2.5 max-h-[240px] overflow-y-auto">
+              {items.map(item => (
+                <div key={item.id} className="flex items-center justify-between gap-2.5 text-xs">
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-slate-900 dark:text-white truncate">{item.name}</div>
+                    <div className="text-slate-500 dark:text-zinc-400 tabular-nums">
+                      {item.quantity} × {item.price.toLocaleString('uk-UA')} грн
+                    </div>
+                  </div>
+                  <div className="font-bold text-slate-900 dark:text-white tabular-nums shrink-0">
+                    {(item.price * item.quantity).toLocaleString('uk-UA')} грн
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Inline validation error banner */}
+        {notice && (
+          <div className="mb-4 p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs sm:text-sm font-medium flex items-start gap-2.5">
+            <AlertCircle size={18} className="shrink-0 mt-0.5" />
+            <span>{notice}</span>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
           {/* Form */}
           <div className="lg:col-span-7">
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form id="checkout-form" onSubmit={handleSubmit} className="space-y-4 sm:space-y-5">
               {/* 1. Contact Info */}
-              <div className="bg-white dark:bg-zinc-900 p-5 sm:p-7 rounded-3xl border border-slate-200/80 dark:border-zinc-800 shadow-sm space-y-4">
-                <div className="flex items-center gap-2.5 text-blue-600 dark:text-blue-400 mb-2">
-                  <User size={20} />
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white">Контактні дані</h3>
+              <div className="bg-white dark:bg-[#181b22] p-4 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-zinc-800 space-y-3.5">
+                <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
+                  <User size={18} />
+                  <h3 className="text-base sm:text-lg font-display font-bold text-slate-900 dark:text-white">
+                    Контактні дані
+                  </h3>
                 </div>
 
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">
-                    Прізвище та ім'я <span className="text-red-500">*</span>
+                    Прізвище та ім'я <span className="text-rose-500">*</span>
                   </label>
                   <input
                     required
                     type="text"
-                    placeholder="наприклад: Іван Мельник"
-                    className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700/80 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
+                    autoComplete="name"
+                    placeholder="Наприклад: Іван Мельник"
+                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
                     value={formData.fullName}
                     onChange={e => setFormData({ ...formData, fullName: e.target.value })}
                   />
@@ -186,83 +310,107 @@ export const CheckoutPage: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">
-                    Номер телефону <span className="text-red-500">*</span>
+                    Номер телефону <span className="text-rose-500">*</span>
                   </label>
-                  <div className="relative">
-                    <input
-                      required
-                      type="tel"
-                      placeholder="+380 (__) ___-__-__"
-                      className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700/80 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
-                      value={formData.phone}
-                      onChange={e => setFormData({ ...formData, phone: e.target.value })}
-                    />
-                  </div>
+                  <input
+                    required
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    placeholder="+380 67 123 45 67"
+                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
+                    value={formData.phone}
+                    onChange={e => setFormData({ ...formData, phone: e.target.value })}
+                  />
                   <p className="text-[11px] text-slate-400 dark:text-zinc-500 mt-1">
-                    Менеджер зателефонує за цим номером для підтвердження наявності.
+                    Менеджер зателефонує для підтвердження замовлення.
                   </p>
                 </div>
               </div>
 
               {/* 2. Delivery */}
-              <div className="bg-white dark:bg-zinc-900 p-5 sm:p-7 rounded-3xl border border-slate-200/80 dark:border-zinc-800 shadow-sm space-y-4">
-                <div className="flex items-center gap-2.5 text-blue-600 dark:text-blue-400 mb-2">
-                  <Truck size={20} />
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white">Спосіб доставки</h3>
+              <div className="bg-white dark:bg-[#181b22] p-4 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-zinc-800 space-y-3.5">
+                <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
+                  <Truck size={18} />
+                  <h3 className="text-base sm:text-lg font-display font-bold text-slate-900 dark:text-white">
+                    Спосіб доставки
+                  </h3>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, deliveryMethod: 'nova_poshta' })}
-                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                    className={`min-h-[48px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       formData.deliveryMethod === 'nova_poshta'
                         ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500 ring-2 ring-blue-600/20'
-                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-800/40 hover:border-slate-300'
+                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-[#111318]'
                     }`}
                   >
-                    <div className="font-bold text-xs text-slate-900 dark:text-white mb-0.5">Нова Пошта</div>
-                    <div className="text-[11px] text-slate-500 dark:text-zinc-400 leading-tight">Відділення / Поштомат (1–2 дні)</div>
+                    <div className="font-bold text-xs text-slate-900 dark:text-white">Нова Пошта</div>
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">Відділення / Поштомат (1–2 дні)</div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, deliveryMethod: 'ukrposhta' })}
-                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                    className={`min-h-[48px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       formData.deliveryMethod === 'ukrposhta'
                         ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500 ring-2 ring-blue-600/20'
-                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-800/40 hover:border-slate-300'
+                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-[#111318]'
                     }`}
                   >
-                    <div className="font-bold text-xs text-slate-900 dark:text-white mb-0.5">Укрпошта</div>
-                    <div className="text-[11px] text-slate-500 dark:text-zinc-400 leading-tight">По всій Україні (2–4 дні)</div>
+                    <div className="font-bold text-xs text-slate-900 dark:text-white">Укрпошта</div>
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">По всій Україні (2–4 дні)</div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, deliveryMethod: 'pickup' })}
-                    className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                    className={`min-h-[48px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       formData.deliveryMethod === 'pickup'
                         ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500 ring-2 ring-blue-600/20'
-                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-800/40 hover:border-slate-300'
+                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-[#111318]'
                     }`}
                   >
-                    <div className="font-bold text-xs text-slate-900 dark:text-white mb-0.5">Самовивіз</div>
-                    <div className="text-[11px] text-slate-500 dark:text-zinc-400 leading-tight">Зі складу (Безкоштовно)</div>
+                    <div className="font-bold text-xs text-slate-900 dark:text-white">Самовивіз</div>
+                    <div className="text-[11px] text-slate-500 dark:text-zinc-400">Зі складу (Безкоштовно)</div>
                   </button>
                 </div>
 
                 {formData.deliveryMethod !== 'pickup' && (
                   <>
+                    {savedAddresses.length > 0 && (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-bold text-slate-500 dark:text-zinc-400 flex items-center gap-1">
+                          <MapPin size={12} />
+                          <span>Збережені адреси:</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {savedAddresses.map((addr, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => setFormData(prev => ({ ...prev, address: addr }))}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-[#222631] text-xs font-medium text-slate-700 dark:text-zinc-200 hover:bg-blue-50 dark:hover:bg-blue-950/40 border border-slate-200/70 dark:border-zinc-700 truncate max-w-full cursor-pointer"
+                            >
+                              {addr}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div>
                       <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">
-                        Місто або селище <span className="text-red-500">*</span>
+                        Місто або селище <span className="text-rose-500">*</span>
                       </label>
                       <input
                         required
                         type="text"
-                        placeholder="наприклад: Київ, Львів, Вінниця, Полтава..."
-                        className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700/80 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
+                        autoComplete="address-level2"
+                        placeholder="Київ, Львів, Вінниця, Полтава..."
+                        className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
                         value={formData.city}
                         onChange={e => setFormData({ ...formData, city: e.target.value })}
                       />
@@ -270,12 +418,12 @@ export const CheckoutPage: React.FC = () => {
 
                     <div>
                       <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">
-                        Номер відділення або адреса <span className="text-red-500">*</span>
+                        Номер відділення або адреса <span className="text-rose-500">*</span>
                       </label>
                       <textarea
                         required
-                        placeholder="Вкажіть номер відділення Нової Пошти / поштомату або точну адресу"
-                        className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700/80 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all h-24"
+                        placeholder="Відділення № або точна адреса доставки"
+                        className="w-full bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all h-20 resize-none"
                         value={formData.address}
                         onChange={e => setFormData({ ...formData, address: e.target.value })}
                       />
@@ -285,12 +433,12 @@ export const CheckoutPage: React.FC = () => {
 
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">
-                    Коментар до замовлення (необов'язково)
+                    Коментар (необов'язково)
                   </label>
                   <input
                     type="text"
-                    placeholder="Уточнення щодо сумісності, часу дзвінка тощо"
-                    className="w-full bg-slate-50 dark:bg-zinc-800/80 border border-slate-200 dark:border-zinc-700/80 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
+                    placeholder="Уточнення щодо сумісності чи часу дзвінка"
+                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
                     value={formData.comment}
                     onChange={e => setFormData({ ...formData, comment: e.target.value })}
                   />
@@ -298,84 +446,98 @@ export const CheckoutPage: React.FC = () => {
               </div>
 
               {/* 3. Payment */}
-              <div className="bg-white dark:bg-zinc-900 p-5 sm:p-7 rounded-3xl border border-slate-200/80 dark:border-zinc-800 shadow-sm space-y-4">
-                <div className="flex items-center gap-2.5 text-blue-600 dark:text-blue-400 mb-2">
-                  <CreditCard size={20} />
-                  <h3 className="text-lg font-black text-slate-900 dark:text-white">Спосіб оплати</h3>
+              <div className="bg-white dark:bg-[#181b22] p-4 sm:p-6 rounded-2xl border border-slate-200/80 dark:border-zinc-800 space-y-3.5">
+                <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
+                  <CreditCard size={18} />
+                  <h3 className="text-base sm:text-lg font-display font-bold text-slate-900 dark:text-white">
+                    Спосіб оплати
+                  </h3>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, payment: 'cash' })}
-                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
                       formData.payment === 'cash'
                         ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500 ring-2 ring-blue-600/20'
-                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-800/40 hover:border-slate-300'
+                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-[#111318]'
                     }`}
                   >
-                    <div className="font-bold text-sm text-slate-900 dark:text-white mb-0.5">Накладений платіж</div>
-                    <div className="text-xs text-slate-500 dark:text-zinc-400">Оплата готівкою або карткою при отриманні</div>
+                    <div className="font-bold text-sm text-slate-900 dark:text-white">Накладений платіж</div>
+                    <div className="text-xs text-slate-500 dark:text-zinc-400">Готівкою або карткою при отриманні</div>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setFormData({ ...formData, payment: 'card' })}
-                    className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+                    className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer ${
                       formData.payment === 'card'
                         ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500 ring-2 ring-blue-600/20'
-                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-800/40 hover:border-slate-300'
+                        : 'border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-[#111318]'
                     }`}
                   >
-                    <div className="font-bold text-sm text-slate-900 dark:text-white mb-0.5">Онлайн карткою / IBAN</div>
-                    <div className="text-xs text-slate-500 dark:text-zinc-400">Реквізити для оплати після перевірки наявності</div>
+                    <div className="font-bold text-sm text-slate-900 dark:text-white">Онлайн карткою / IBAN</div>
+                    <div className="text-xs text-slate-500 dark:text-zinc-400">Реквізити після перевірки наявності</div>
                   </button>
                 </div>
               </div>
 
               {/* Consent Checkbox */}
-              <div className="flex items-start space-x-3 p-4 bg-white dark:bg-zinc-900 rounded-2xl border border-slate-200/80 dark:border-zinc-800">
+              <div className="flex items-start space-x-3 p-3.5 bg-white dark:bg-[#181b22] rounded-2xl border border-slate-200/80 dark:border-zinc-800">
                 <input
                   id="agreed"
                   type="checkbox"
                   required
-                  className="w-4 h-4 mt-0.5 text-blue-600 border-slate-300 rounded focus:ring-blue-500 cursor-pointer"
+                  className="w-5 h-5 mt-0.5 text-blue-600 border-slate-300 rounded focus:ring-blue-500 cursor-pointer shrink-0"
                   checked={formData.agreed}
                   onChange={e => setFormData({ ...formData, agreed: e.target.checked })}
                 />
                 <label htmlFor="agreed" className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed cursor-pointer select-none">
-                  Я погоджуюсь з <Link to="/legal/terms" className="text-blue-600 dark:text-blue-400 font-bold hover:underline">Публічною офертою</Link> та <Link to="/legal/privacy" className="text-blue-600 dark:text-blue-400 font-bold hover:underline">Політикою конфіденційності</Link>
+                  Я погоджуюсь з{' '}
+                  <Link to="/legal/terms" className="text-blue-600 dark:text-blue-400 font-bold hover:underline">
+                    Публічною офертою
+                  </Link>{' '}
+                  та{' '}
+                  <Link to="/legal/privacy" className="text-blue-600 dark:text-blue-400 font-bold hover:underline">
+                    Політикою конфіденційності
+                  </Link>
                 </label>
               </div>
 
-              {/* Submit Button */}
+              {/* Desktop Submit Button */}
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full bg-blue-600 text-white py-4 sm:py-5 rounded-2xl font-black text-base sm:text-lg shadow-xl shadow-blue-600/20 hover:bg-blue-700 active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer"
+                className="hidden lg:flex w-full min-h-[52px] items-center justify-center bg-blue-600 text-white py-4 rounded-2xl font-display font-bold text-base shadow-lg shadow-blue-600/20 hover:bg-blue-700 active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer"
               >
-                {loading ? 'Оформлення замовлення...' : `Підтвердити замовлення • ${total.toLocaleString('uk-UA')} грн`}
+                {loading
+                  ? 'Оформлення замовлення...'
+                  : `Підтвердити замовлення · ${total.toLocaleString('uk-UA')} грн`}
               </button>
             </form>
           </div>
 
-          {/* Cart Summary */}
-          <div className="lg:col-span-5">
-            <div className="bg-white dark:bg-zinc-900 p-6 sm:p-8 rounded-3xl border border-slate-200/80 dark:border-zinc-800 shadow-sm sticky top-24 space-y-6">
-              <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                Ваше замовлення ({items.reduce((acc, i) => acc + i.quantity, 0)})
+          {/* Desktop Cart Summary */}
+          <div className="hidden lg:block lg:col-span-5">
+            <div className="bg-white dark:bg-[#181b22] p-6 rounded-2xl border border-slate-200/80 dark:border-zinc-800 sticky top-24 space-y-5">
+              <h3 className="text-lg font-display font-bold text-slate-900 dark:text-white">
+                Ваше замовлення ({totalCount})
               </h3>
 
-              <div className="space-y-4 max-h-[360px] overflow-y-auto pr-1">
+              <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
                 {items.map(item => (
-                  <div key={item.id} className="flex items-center justify-between gap-3 py-2 border-b border-slate-100 dark:border-zinc-800/80 last:border-0">
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 py-2 border-b border-slate-100 dark:border-zinc-800/80 last:border-0"
+                  >
                     <div className="min-w-0 flex-1">
-                      <div className="font-bold text-sm text-slate-900 dark:text-white truncate">{item.name}</div>
-                      <div className="text-xs text-slate-500 dark:text-zinc-400">
+                      <div className="font-semibold text-sm text-slate-900 dark:text-white truncate">{item.name}</div>
+                      <div className="text-xs text-slate-500 dark:text-zinc-400 tabular-nums">
                         {item.quantity} × {item.price.toLocaleString('uk-UA')} грн
                       </div>
                     </div>
-                    <div className="font-extrabold text-sm text-slate-900 dark:text-white whitespace-nowrap">
+                    <div className="font-bold text-sm text-slate-900 dark:text-white whitespace-nowrap tabular-nums">
                       {(item.price * item.quantity).toLocaleString('uk-UA')} грн
                     </div>
                   </div>
@@ -385,23 +547,41 @@ export const CheckoutPage: React.FC = () => {
               <div className="pt-4 border-t border-slate-200 dark:border-zinc-800 space-y-2">
                 <div className="flex justify-between items-center text-xs text-slate-500 dark:text-zinc-400">
                   <span>Доставка:</span>
-                  <span className="font-bold text-slate-700 dark:text-zinc-300">За тарифами перевізника</span>
+                  <span className="font-semibold text-slate-700 dark:text-zinc-300">За тарифами перевізника</span>
                 </div>
                 <div className="flex justify-between items-center pt-2 border-t border-slate-100 dark:border-zinc-800">
-                  <span className="text-base font-bold text-slate-700 dark:text-zinc-300">Разом до оплати:</span>
-                  <span className="text-2xl font-black text-blue-600 dark:text-blue-400">
+                  <span className="text-sm font-bold text-slate-700 dark:text-zinc-300">Разом до оплати:</span>
+                  <span className="text-2xl font-display font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">
                     {total.toLocaleString('uk-UA')} грн
                   </span>
                 </div>
               </div>
 
-              <div className="p-3.5 bg-slate-50 dark:bg-zinc-800/50 rounded-2xl flex items-center gap-3 text-xs text-slate-500 dark:text-zinc-400">
-                <ShieldCheck size={20} className="text-emerald-500 shrink-0" />
+              <div className="p-3 bg-slate-50 dark:bg-zinc-800/50 rounded-xl flex items-center gap-2.5 text-xs text-slate-500 dark:text-zinc-400">
+                <ShieldCheck size={18} className="text-emerald-500 shrink-0" />
                 <span>Безпечне замовлення. Оплата після перевірки товару при отриманні.</span>
               </div>
             </div>
           </div>
         </div>
+      </div>
+
+      {/* Mobile Sticky Bottom Checkout CTA Bar */}
+      <div className="lg:hidden fixed bottom-0 left-0 right-0 z-[100] bg-white/95 dark:bg-[#181b22]/95 backdrop-blur-lg border-t border-slate-200/80 dark:border-zinc-800 px-3.5 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom,0.75rem))] flex items-center justify-between gap-3 shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
+        <div className="min-w-0">
+          <div className="text-[10px] font-medium text-slate-500 dark:text-zinc-400">До сплати ({totalCount} шт)</div>
+          <div className="text-lg font-display font-extrabold text-slate-900 dark:text-white leading-tight tabular-nums">
+            {total.toLocaleString('uk-UA')} <span className="text-xs font-medium text-slate-500">грн</span>
+          </div>
+        </div>
+        <button
+          type="submit"
+          form="checkout-form"
+          disabled={loading}
+          className="min-h-[46px] flex-1 max-w-[230px] px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-bold text-sm active:scale-[0.98] transition-all disabled:opacity-50 cursor-pointer"
+        >
+          {loading ? 'Оформлення...' : 'Підтвердити замовлення'}
+        </button>
       </div>
     </div>
   );

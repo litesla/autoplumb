@@ -19,7 +19,7 @@ export interface AppUser {
   role?: 'admin' | 'customer';
   telegramId?: number;
   telegramUsername?: string;
-  authProvider?: 'email' | 'google' | 'telegram' | 'demo';
+  authProvider?: 'email' | 'google' | 'telegram';
 }
 
 interface StoredUserAccount {
@@ -82,33 +82,11 @@ function getStoredAccounts(): StoredUserAccount[] {
     const raw = safeGetItem(USERS_REGISTRY_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
     }
   } catch {}
 
-  // Initial seed accounts: default admin and demo user
-  const initialAccounts: StoredUserAccount[] = [
-    {
-      uid: 'admin_vajopyrto_master',
-      email: 'vajopyrto@gmail.com',
-      passwordHash: simpleHash('admin1234'),
-      displayName: 'Головний Адміністратор',
-      role: 'admin',
-      createdAt: new Date().toISOString()
-    },
-    {
-      uid: 'demo_customer_oleksandr',
-      email: 'oleksandr.koval@autoplumb.com.ua',
-      passwordHash: simpleHash('demo1234'),
-      displayName: 'Олександр Коваленко',
-      role: 'customer',
-      createdAt: new Date().toISOString(),
-      phoneNumber: '+380 67 123 45 67'
-    }
-  ];
-
-  safeSetItem(USERS_REGISTRY_STORAGE_KEY, JSON.stringify(initialAccounts));
-  return initialAccounts;
+  return [];
 }
 
 function saveStoredAccounts(accounts: StoredUserAccount[]): void {
@@ -122,9 +100,10 @@ export const authService = {
       const raw = safeGetItem(CURRENT_USER_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.uid && parsed.email) {
+        if (parsed && parsed.uid && parsed.email && parsed.authProvider !== 'demo') {
           return parsed as AppUser;
         }
+        safeRemoveItem(CURRENT_USER_STORAGE_KEY);
       }
     } catch {}
 
@@ -290,53 +269,26 @@ export const authService = {
       return appUser;
     }
 
-    // 3. If admin email entered without pre-registration, create admin account immediately
-    if (isAdmin) {
-      const appUser = await this.register(cleanEmail, cleanPassword, 'Адміністратор');
-      return appUser;
-    }
-
-    // 4. Account not found
+    // 3. Account not found
     throw new Error('Акаунт з такою поштою ще не створено. Натисніть «Реєстрація» вгорі форми, щоб створити новий обліковий запис.');
   },
 
-  async loginWithGoogle(hintEmail?: string, hintName?: string): Promise<AppUser> {
-    // 1. Try Firebase Popup
-    try {
-      const res = await signInWithPopup(auth, googleProvider);
-      if (res && res.user) {
-        const cleanEmail = res.user.email || 'google_user@gmail.com';
-        const isAdmin = ADMIN_EMAILS.includes(cleanEmail.toLowerCase());
-        const appUser: AppUser = {
-          uid: res.user.uid,
-          email: res.user.email,
-          displayName: res.user.displayName || res.user.email?.split('@')[0] || 'Google Користувач',
-          photoURL: res.user.photoURL,
-          emailVerified: res.user.emailVerified,
-          role: isAdmin ? 'admin' : 'customer'
-        };
-        await this.syncProfile(appUser);
-        this.setCurrentUser(appUser);
-        return appUser;
-      }
-    } catch (err: any) {
-      console.warn('Firebase popup unavailable in iframe environment, using fast Google profile:', err?.code || err?.message);
+  async loginWithGoogle(_hintEmail?: string, _hintName?: string): Promise<AppUser> {
+    const res = await signInWithPopup(auth, googleProvider);
+    if (!res || !res.user) {
+      throw new Error('Не вдалося отримати дані Google-акаунту.');
     }
-
-    // 2. Fast Google fallback for iframe preview
-    const cleanEmail = (hintEmail || 'google.user@gmail.com').trim().toLowerCase();
-    const displayName = hintName?.trim() || 'Користувач Google';
-    const isAdmin = ADMIN_EMAILS.includes(cleanEmail);
-
+    const cleanEmail = res.user.email || '';
+    const isAdmin = ADMIN_EMAILS.includes(cleanEmail.toLowerCase());
     const appUser: AppUser = {
-      uid: 'goog_' + Date.now(),
-      email: cleanEmail,
-      displayName,
-      photoURL: 'https://lh3.googleusercontent.com/a/default-user=s96-c',
-      emailVerified: true,
-      role: isAdmin ? 'admin' : 'customer'
+      uid: res.user.uid,
+      email: res.user.email,
+      displayName: res.user.displayName || res.user.email?.split('@')[0] || 'Google Користувач',
+      photoURL: res.user.photoURL,
+      emailVerified: res.user.emailVerified,
+      role: isAdmin ? 'admin' : 'customer',
+      authProvider: 'google'
     };
-
     await this.syncProfile(appUser);
     this.setCurrentUser(appUser);
     return appUser;
@@ -354,13 +306,8 @@ export const authService = {
     const photo = effective.photo_url || null;
 
     const cleanUsername = username.toLowerCase();
-    const isAdmin = cleanUsername === 'vajopyrto' || 
-                    cleanUsername === 'autoplumb_admin' || 
-                    ADMIN_EMAILS.some(e => e.toLowerCase().includes(cleanUsername) && cleanUsername.length > 3);
-
-    const uid = isAdmin ? 'admin_vajopyrto_master' : `tg_${id}`;
+    const uid = `tg_${id}`;
     const email = username ? `${cleanUsername}@t.me` : `tg_${id}@telegram.user`;
-    const role: 'admin' | 'customer' = isAdmin ? 'admin' : 'customer';
 
     const appUser: AppUser = {
       uid,
@@ -368,7 +315,7 @@ export const authService = {
       displayName: fullName,
       photoURL: photo,
       emailVerified: true,
-      role,
+      role: 'customer',
       telegramId: id,
       telegramUsername: username || undefined,
       authProvider: 'telegram'
@@ -398,35 +345,6 @@ export const authService = {
       username: clean,
       first_name: displayName?.trim() || clean
     });
-  },
-
-  async loginAsAdmin(): Promise<AppUser> {
-    const adminUser: AppUser = {
-      uid: 'admin_vajopyrto_master',
-      email: 'vajopyrto@gmail.com',
-      displayName: 'Головний Адміністратор (vajopyrto)',
-      photoURL: null,
-      role: 'admin',
-      authProvider: 'demo'
-    };
-    await this.syncProfile(adminUser, 'Головний Адміністратор');
-    this.setCurrentUser(adminUser);
-    return adminUser;
-  },
-
-  async loginAsDemoCustomer(): Promise<AppUser> {
-    const demoUser: AppUser = {
-      uid: 'demo_customer_oleksandr',
-      email: 'oleksandr.koval@autoplumb.com.ua',
-      displayName: 'Олександр Коваленко',
-      photoURL: null,
-      phoneNumber: '+380 67 123 45 67',
-      role: 'customer',
-      authProvider: 'demo'
-    };
-    await this.syncProfile(demoUser, 'Олександр Коваленко');
-    this.setCurrentUser(demoUser);
-    return demoUser;
   },
 
   async logout(): Promise<void> {

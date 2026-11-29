@@ -32,7 +32,7 @@ export async function createExpressApp() {
     next();
   });
 
-  app.use(express.json());
+  app.use(express.json({ limit: "6mb" }));
 
   // Strict rate limiter for all authentication endpoints (Max 5 requests per 60 seconds)
   const authLimiter = createRateLimiter({
@@ -86,18 +86,7 @@ export async function createExpressApp() {
       }
     } catch {}
 
-    // Resilient fallback
-    const cleanEmail = String(email).trim().toLowerCase();
-    const isAdmin = cleanEmail === 'vajopyrto@gmail.com' || cleanEmail.includes('admin');
-    const fallbackUser = {
-      id: isAdmin ? 'admin_vajopyrto_master' : 'usr_' + Date.now(),
-      email: cleanEmail,
-      role: isAdmin ? 'admin' : 'customer'
-    };
-    return res.json({
-      session: { access_token: 'token_' + Date.now(), user: fallbackUser },
-      user: fallbackUser
-    });
+    return res.status(401).json({ error: "Invalid email or password" });
   };
 
   const handleAuthRegister = async (req: express.Request, res: express.Response) => {
@@ -119,20 +108,10 @@ export async function createExpressApp() {
       if (!error && data?.user) {
         return res.status(201).json({ user: data.user, session: data.session });
       }
-    } catch {}
-
-    // Resilient fallback
-    const cleanEmail = String(email).trim().toLowerCase();
-    const isAdmin = cleanEmail === 'vajopyrto@gmail.com' || cleanEmail.includes('admin');
-    const fallbackUser = {
-      id: isAdmin ? 'admin_vajopyrto_master' : 'usr_' + Date.now(),
-      email: cleanEmail,
-      role: isAdmin ? 'admin' : 'customer'
-    };
-    return res.status(201).json({
-      user: fallbackUser,
-      session: { access_token: 'token_' + Date.now(), user: fallbackUser }
-    });
+      return res.status(400).json({ error: error?.message || "Registration failed" });
+    } catch {
+      return res.status(500).json({ error: "Authentication service unavailable" });
+    }
   };
 
   // 1. /api/auth/signin
@@ -365,6 +344,111 @@ export async function createExpressApp() {
     }
   });
 
+  const GEMINI_MODEL_CHAIN = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] as const;
+
+  const extractCleanGeminiError = (error: any): string => {
+    let raw = String(error?.message || error || "").trim();
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.error?.message) raw = String(parsed.error.message);
+      else if (parsed?.message) raw = String(parsed.message);
+    } catch {
+      const nestedMatch = raw.match(/"message"\s*:\s*"([^"]+)"/);
+      if (nestedMatch?.[1]) raw = nestedMatch[1];
+    }
+
+    const lower = raw.toLowerCase();
+    if (lower.includes("api_key_invalid") || lower.includes("api key not valid")) {
+      return "Недійсний або неактивний GEMINI_API_KEY. Перевірте ключ у Settings > Secrets.";
+    }
+    if (lower.includes("high demand") || lower.includes("unavailable") || lower.includes("503")) {
+      return "Сервер Gemini AI тимчасово перевантажений. Спробуйте ще раз через кілька секунд.";
+    }
+    if (lower.includes("resource_exhausted") || lower.includes("quota") || lower.includes("429")) {
+      return "Досягнуто ліміту запитів до Gemini API. Зачекайте трохи та повторіть спробу.";
+    }
+    if (lower.includes("timed out") || lower.includes("timeout")) {
+      return "Сервер Gemini AI відповідає занадто довго. Спробуйте ще раз через кілька секунд.";
+    }
+    return raw || "Помилка звернення до Gemini AI";
+  };
+
+  const isTransientGeminiError = (error: any): boolean => {
+    const msg = String(error?.message || error || "").toLowerCase();
+    const status = Number(error?.status || error?.code || 0);
+    if (
+      msg.includes("api_key_invalid") ||
+      msg.includes("api key not valid") ||
+      msg.includes("permission_denied")
+    ) {
+      return false;
+    }
+    return (
+      status === 503 ||
+      status === 429 ||
+      status === 500 ||
+      status === 504 ||
+      msg.includes("503") ||
+      msg.includes("429") ||
+      msg.includes("unavailable") ||
+      msg.includes("high demand") ||
+      msg.includes("resource_exhausted") ||
+      msg.includes("temporarily") ||
+      msg.includes("overloaded") ||
+      msg.includes("timeout") ||
+      msg.includes("timed out")
+    );
+  };
+
+  const withTimeout = <T>(promise: Promise<T>, ms: number, label: string): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+      promise
+        .then((val) => {
+          clearTimeout(timer);
+          resolve(val);
+        })
+        .catch((err) => {
+          clearTimeout(timer);
+          reject(err);
+        });
+    });
+
+  const generateContentWithFallback = async (
+    client: any,
+    params: { contents: any; config?: any }
+  ): Promise<{ response: any; modelUsed: string }> => {
+    let lastError: any = null;
+    for (let idx = 0; idx < GEMINI_MODEL_CHAIN.length; idx++) {
+      const model = GEMINI_MODEL_CHAIN[idx];
+      const timeoutMs = idx === 0 ? 12000 : 20000;
+      try {
+        const response = await withTimeout<any>(
+          client.models.generateContent({
+            model,
+            contents: params.contents,
+            config: {
+              ...(params.config || {}),
+              httpOptions: { timeout: timeoutMs },
+            },
+          }),
+          timeoutMs + 1000,
+          model
+        );
+        if (response?.text && String(response.text).trim().length > 0) {
+          return { response, modelUsed: model };
+        }
+        lastError = new Error(`Model ${model} returned empty text`);
+      } catch (err: any) {
+        lastError = err;
+        if (!isTransientGeminiError(err)) {
+          throw err;
+        }
+      }
+    }
+    throw lastError || new Error("All Gemini models failed");
+  };
+
   app.post("/api/blog/generate", async (req, res) => {
     try {
       const apiKey = process.env.GEMINI_API_KEY;
@@ -398,8 +482,7 @@ export async function createExpressApp() {
         }
       `;
 
-      const response = await client.models.generateContent({
-        model: "gemini-4-hydrogen",
+      const { response } = await generateContentWithFallback(client, {
         contents: prompt,
         config: { responseMimeType: "application/json" },
       });
@@ -463,8 +546,7 @@ export async function createExpressApp() {
             If a field is not found, use an empty string.
           `;
 
-          const response = await client.models.generateContent({
-            model: "gemini-4-hydrogen",
+          const { response } = await generateContentWithFallback(client, {
             contents: prompt,
             config: {
               responseMimeType: "application/json",
@@ -622,8 +704,7 @@ export async function createExpressApp() {
         4. Напиши коротку чітку рекомендацію українською для адміністратора.
       `;
 
-      const aiResponse = await client.models.generateContent({
-        model: "gemini-4-hydrogen",
+      const { response: aiResponse, modelUsed } = await generateContentWithFallback(client, {
         contents: imagePart ? [imagePart, { text: prompt }] : prompt,
         config: {
           responseMimeType: "application/json",
@@ -669,6 +750,7 @@ export async function createExpressApp() {
       res.json({
         ...result,
         aiPowered: true,
+        modelUsed,
         visionAnalyzed: Boolean(imagePart),
         imageStatus,
         suggestedImageUrl,
@@ -681,10 +763,9 @@ export async function createExpressApp() {
         rawMsg.includes("API_KEY_INVALID") ||
         rawMsg.includes("API key not valid") ||
         rawMsg.includes("PERMISSION_DENIED");
+      const cleanMessage = extractCleanGeminiError(error);
       res.status(isKeyError ? 401 : 502).json({
-        error: isKeyError
-          ? "Недійсний або неактивний GEMINI_API_KEY. Перевірте або виберіть ключ у Settings > Secrets."
-          : rawMsg || "Помилка AI аналізу фото через Gemini API",
+        error: cleanMessage,
       });
     }
   });

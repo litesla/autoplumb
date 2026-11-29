@@ -5,7 +5,7 @@ import { ArrowLeft, Shield, FileText, Cookie } from 'lucide-react';
 const LEGAL_CONTENT = {
   privacy: {
     title: 'Політика конфіденційності',
-    icon: <Shield className="text-blue-600" size={32} />,
+    icon: <Shield className="text-blue-600 dark:text-blue-400" size={26} />,
     content: `
       <h3>1. Загальні положення</h3>
       <p>Ця Політика конфіденційності визначає порядок отримання, зберігання, обробки та використання персональних даних користувачів сайту AutoPlumb.</p>
@@ -35,7 +35,7 @@ const LEGAL_CONTENT = {
   },
   terms: {
     title: 'Публічна оферта',
-    icon: <FileText className="text-indigo-600" size={32} />,
+    icon: <FileText className="text-indigo-600 dark:text-indigo-400" size={26} />,
     content: `
       <h3>1. Предмет договору</h3>
       <p>Продавець зобов'язується передати у власність Покупця товар, а Покупець зобов'язується оплатити і прийняти товар на умовах даного Договору.</p>
@@ -52,7 +52,7 @@ const LEGAL_CONTENT = {
   },
   cookies: {
     title: 'Політика Cookie',
-    icon: <Cookie className="text-emerald-600" size={32} />,
+    icon: <Cookie className="text-emerald-600 dark:text-emerald-400" size={26} />,
     content: `
       <h3>Що таке файли cookie?</h3>
       <p>Файли cookie — це невеликі текстові файли, які зберігаються у вашому браузері під час відвідування нашого сайту.</p>
@@ -77,47 +77,47 @@ export const LegalPage: React.FC = () => {
 
   if (!pageData) {
     return (
-      <div className="min-h-screen flex items-center justify-center">
-        <div className="text-center">
-          <h1 className="text-2xl font-bold mb-4">Сторінку не знайдено</h1>
-          <Link to="/" className="text-blue-600 hover:underline">Повернутися на головну</Link>
+      <div className="min-h-[70vh] bg-[#f5f6f8] dark:bg-[#111318] flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Сторінку не знайдено</h1>
+          <Link to="/" className="inline-block text-sm font-bold text-blue-600 dark:text-blue-400 hover:underline">
+            Повернутися на головну
+          </Link>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen bg-gray-50 pt-24 pb-12">
-      <div className="container mx-auto px-4 max-w-3xl">
-        <Link 
-          to="/" 
-          className="inline-flex items-center text-gray-500 hover:text-gray-900 mb-8 transition-colors group"
+    <div className="min-h-[calc(100vh-52px)] bg-[#f5f6f8] dark:bg-[#111318] py-4 sm:py-10 pb-24 md:pb-14 transition-colors">
+      <div className="container mx-auto px-3.5 sm:px-4 max-w-3xl">
+        <Link
+          to="/"
+          className="hidden md:inline-flex items-center text-slate-500 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white mb-5 transition-colors group text-sm font-semibold"
         >
-          <ArrowLeft size={20} className="mr-2 group-hover:-translate-x-1 transition-transform" />
+          <ArrowLeft size={18} className="mr-2 group-hover:-translate-x-1 transition-transform" />
           Назад до магазину
         </Link>
 
-        <div className="bg-white rounded-[32px] p-8 md:p-12 shadow-sm border border-gray-100">
-          <div className="flex items-center gap-4 mb-8">
-            <div className="p-4 bg-gray-50 rounded-2xl">
-              {pageData.icon}
-            </div>
-            <h1 className="text-3xl md:text-4xl font-black text-gray-900 tracking-tight">
+        <div className="bg-white dark:bg-[#181b22] rounded-2xl p-5 sm:p-9 border border-slate-200/80 dark:border-zinc-800">
+          <div className="flex items-center gap-3.5 mb-6">
+            <div className="p-3 bg-slate-100 dark:bg-zinc-800 rounded-xl shrink-0">{pageData.icon}</div>
+            <h1 className="text-xl sm:text-3xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight">
               {pageData.title}
             </h1>
           </div>
 
-          <div 
-            className="prose prose-blue max-w-none 
-              prose-h3:text-xl prose-h3:font-bold prose-h3:mt-8 prose-h3:mb-4
-              prose-p:text-gray-600 prose-p:leading-relaxed prose-p:mb-4
-              prose-ul:list-disc prose-ul:pl-6 prose-ul:mb-4 prose-li:text-gray-600 prose-li:mb-2"
+          <div
+            className="prose prose-sm sm:prose-base prose-blue dark:prose-invert max-w-none
+              prose-h3:text-base sm:prose-h3:text-lg prose-h3:font-bold prose-h3:mt-6 prose-h3:mb-2.5
+              prose-p:text-slate-600 dark:prose-p:text-zinc-300 prose-p:leading-relaxed prose-p:mb-3
+              prose-ul:list-disc prose-ul:pl-5 prose-ul:mb-3 prose-li:text-slate-600 dark:prose-li:text-zinc-300 prose-li:mb-1.5"
             dangerouslySetInnerHTML={{ __html: pageData.content }}
           />
         </div>
 
-        <div className="mt-12 text-center text-gray-400 text-sm">
-          Останнє оновлення: 20 березня 2026 року
+        <div className="mt-6 text-center text-slate-400 dark:text-zinc-500 text-xs">
+          Останнє оновлення: 2026 рік
         </div>
       </div>
     </div>

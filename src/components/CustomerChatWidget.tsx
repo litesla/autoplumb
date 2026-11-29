@@ -3,6 +3,7 @@ import { db } from '../lib/firebase';
 import { collection, doc, setDoc, addDoc, onSnapshot, query, orderBy, serverTimestamp } from 'firebase/firestore';
 import { MessageSquare, X, Send, MessageCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { useLocation } from 'react-router-dom';
 
 interface ChatMessage {
   id: string;
@@ -14,6 +15,11 @@ interface ChatMessage {
 }
 
 export const CustomerChatWidget: React.FC = () => {
+  const location = useLocation();
+  const isProductPage = location.pathname.startsWith('/product/');
+  const hideFloatingToggle =
+    location.pathname.startsWith('/checkout') ||
+    location.pathname.startsWith('/auth');
   const [isOpen, setIsOpen] = useState(false);
   const [chatId, setChatId] = useState<string>('');
   const [customerName, setCustomerName] = useState<string>('');
@@ -22,6 +28,7 @@ export const CustomerChatWidget: React.FC = () => {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
+  const [chatNotice, setChatNotice] = useState<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const widgetRef = useRef<HTMLDivElement>(null);
 
@@ -74,14 +81,15 @@ export const CustomerChatWidget: React.FC = () => {
     };
   }, []);
 
-  // Subscribe to real-time messages
+  // Subscribe to real-time messages only when chat is registered AND opened (prevents idle quota consumption)
   useEffect(() => {
-    if (!chatId) return;
+    if (!chatId || !isRegistered || !isOpen) return;
 
     const messagesCol = collection(db, 'chats', chatId, 'messages');
     const q = query(messagesCol, orderBy('createdAt', 'asc'));
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
+      setChatNotice(null);
       const msgs: ChatMessage[] = [];
       snapshot.forEach((docSnap) => {
         const data = docSnap.data();
@@ -96,7 +104,6 @@ export const CustomerChatWidget: React.FC = () => {
       });
       setMessages(msgs);
 
-      // Increment unread count if widget is closed and there is a new admin reply
       if (!isOpen && msgs.length > 0) {
         const lastMsg = msgs[msgs.length - 1];
         if (lastMsg.senderType === 'admin') {
@@ -104,11 +111,19 @@ export const CustomerChatWidget: React.FC = () => {
         }
       }
     }, (error) => {
-      console.error("Firestore onSnapshot subscription failed in Chat Widget: ", error);
+      const msg = String(error?.code || error?.message || '').toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+        console.warn('Firestore chat snapshot paused (quota limit):', error?.message);
+        setChatNotice('Чат тимчасово недоступний (ліміт Firestore). Зателефонуйте нам: +380 68 918 0637');
+        window.dispatchEvent(new CustomEvent('firestore-quota-exceeded'));
+      } else {
+        console.warn('Chat subscription unavailable:', error?.message);
+        setChatNotice('Не вдалося підключитися до чату. Зателефонуйте: +380 68 918 0637');
+      }
     });
 
     return () => unsubscribe();
-  }, [chatId, isOpen]);
+  }, [chatId, isRegistered, isOpen]);
 
   // Scroll to bottom on updates
   useEffect(() => {
@@ -117,7 +132,7 @@ export const CustomerChatWidget: React.FC = () => {
     }
   }, [messages, isOpen]);
 
-  const handleRegister = (e: React.FormEvent) => {
+  const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!customerName.trim()) return;
 
@@ -125,16 +140,20 @@ export const CustomerChatWidget: React.FC = () => {
     localStorage.setItem('support_chat_phone', customerPhone);
     setIsRegistered(true);
 
-    // Initial silent message in the database to initialize the session
-    const chatDocRef = doc(db, 'chats', chatId);
-    setDoc(chatDocRef, {
-      customerName,
-      customerPhone,
-      lastMessage: 'Чат розпочато',
-      lastMessageAt: serverTimestamp(),
-      status: 'active',
-      unreadCount: 0,
-    }, { merge: true });
+    try {
+      const chatDocRef = doc(db, 'chats', chatId);
+      await setDoc(chatDocRef, {
+        customerName,
+        customerPhone,
+        lastMessage: 'Чат розпочато',
+        lastMessageAt: serverTimestamp(),
+        status: 'active',
+        unreadCount: 0,
+      }, { merge: true });
+    } catch (err: any) {
+      console.warn('Chat init note:', err?.message);
+      setChatNotice('Чат тимчасово недоступний. Зателефонуйте нам: +380 68 918 0637');
+    }
   };
 
   const handleSendMessage = async (e: React.FormEvent) => {
@@ -145,7 +164,6 @@ export const CustomerChatWidget: React.FC = () => {
     setInputText('');
 
     try {
-      // 1. Add message to the collection
       const messagesCol = collection(db, 'chats', chatId, 'messages');
       await addDoc(messagesCol, {
         senderId: chatId,
@@ -155,7 +173,6 @@ export const CustomerChatWidget: React.FC = () => {
         createdAt: serverTimestamp(),
       });
 
-      // 2. Update parent chat doc
       const chatDocRef = doc(db, 'chats', chatId);
       await setDoc(chatDocRef, {
         customerName,
@@ -163,42 +180,46 @@ export const CustomerChatWidget: React.FC = () => {
         lastMessage: messageToSend,
         lastMessageAt: serverTimestamp(),
         status: 'active',
-        unreadCount: 1, // Admin has a new unread message now
+        unreadCount: 1,
       }, { merge: true });
-
-    } catch (err) {
-      console.error('Error sending message manually: ', err);
+    } catch (err: any) {
+      console.warn('Chat message send failed:', err?.message);
+      setChatNotice('Не вдалося надіслати повідомлення. Зателефонуйте: +380 68 918 0637');
     }
   };
 
   return (
     <div className="font-sans">
       <AnimatePresence>
-        {/* Floating Toggle Button */}
-        {!isOpen && (
+        {/* Floating Toggle Button — stays clear of 56px BottomNav and ProductPage sticky buy bar */}
+        {!isOpen && !hideFloatingToggle && (
           <motion.div
-            className="fixed bottom-6 right-6 z-50"
-            initial={{ scale: 0, opacity: 0, y: 20 }}
+            className={`fixed right-3.5 md:bottom-6 md:right-6 z-50 ${
+              isProductPage ? 'bottom-[78px] sm:bottom-6' : 'bottom-[70px]'
+            }`}
+            initial={{ scale: 0, opacity: 0, y: 16 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
-            exit={{ scale: 0, opacity: 0, y: 20 }}
-            transition={{ type: 'spring', stiffness: 260, damping: 20 }}
+            exit={{ scale: 0, opacity: 0, y: 16 }}
+            transition={{ type: 'spring', stiffness: 280, damping: 24 }}
           >
             <button
               id="chat-toggle-btn"
+              type="button"
               onClick={() => {
                 setIsOpen(true);
                 setUnreadCount(0);
               }}
-              className="flex items-center justify-center p-4 bg-blue-600 text-white rounded-full shadow-2xl hover:bg-blue-750 transition-all hover:scale-110 active:scale-95 duration-200 relative group border-2 border-white dark:border-gray-800 cursor-pointer"
+              aria-label="Чат підтримки"
+              className="w-12 h-12 md:w-13 md:h-13 flex items-center justify-center bg-slate-900 dark:bg-blue-600 text-white rounded-2xl shadow-lg hover:bg-blue-600 dark:hover:bg-blue-500 transition-colors active:scale-95 relative group border border-white/15 cursor-pointer"
             >
-              <MessageCircle size={28} className="animate-pulse" />
+              <MessageCircle size={22} strokeWidth={2} />
               {unreadCount > 0 && (
-                <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[11px] font-black w-6 h-6 rounded-full flex items-center justify-center border-2 border-white animate-bounce shadow">
+                <span className="absolute -top-1.5 -right-1.5 bg-rose-500 text-white text-[10px] font-bold min-w-[20px] h-[20px] px-1 rounded-full flex items-center justify-center border-2 border-white dark:border-[#111318] tabular-nums">
                   {unreadCount}
                 </span>
               )}
-              <span className="absolute right-full mr-3 bg-gray-900/90 text-white text-xs py-1.5 px-3 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap shadow-md pointer-events-none font-bold">
-                Маєте запитання? Напишіть нам!
+              <span className="hidden md:block absolute right-full mr-3 bg-slate-900 text-white text-xs py-1.5 px-3 rounded-xl opacity-0 group-hover:opacity-100 transition-opacity whitespace-nowrap shadow-md pointer-events-none font-medium">
+                Напишіть нам
               </span>
             </button>
           </motion.div>
@@ -207,46 +228,50 @@ export const CustomerChatWidget: React.FC = () => {
         {/* Support Chat Window & Backdrop */}
         {isOpen && (
           <>
-            {/* Backdrop for mobile to allow click-outside-to-close */}
             <motion.div
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => setIsOpen(false)}
-              className="fixed inset-0 bg-black/45 backdrop-blur-sm z-40 sm:hidden"
+              className="fixed inset-0 bg-black/50 backdrop-blur-xs z-[110] sm:hidden"
             />
 
             <motion.div
               id="support-chat-window"
               ref={widgetRef}
-              initial={{ opacity: 0, scale: 0.85, y: 60 }}
+              initial={{ opacity: 0, scale: 0.92, y: 30 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.85, y: 60 }}
-              transition={{ type: 'spring', damping: 22, stiffness: 220 }}
-              className="fixed bottom-6 right-6 w-85 sm:w-96 h-[510px] bg-white dark:bg-gray-900 rounded-[28px] shadow-2xl border border-gray-100 dark:border-gray-800 flex flex-col overflow-hidden z-50 origin-bottom-right"
+              exit={{ opacity: 0, scale: 0.92, y: 30 }}
+              transition={{ type: 'spring', damping: 24, stiffness: 250 }}
+              className="fixed inset-x-3 bottom-[72px] sm:inset-auto sm:bottom-6 sm:right-6 sm:w-96 h-[min(480px,72vh)] bg-white dark:bg-[#181b22] rounded-2xl shadow-2xl border border-slate-200/80 dark:border-zinc-800 flex flex-col overflow-hidden z-[120] origin-bottom-right"
             >
               {/* Header */}
-              <div className="bg-gradient-to-r from-blue-600 to-indigo-600 px-5 py-4 text-white flex items-center justify-between shadow-md relative">
-                <div className="flex items-center space-x-3">
-                  <div className="w-2.5 h-2.5 bg-green-400 rounded-full animate-ping" />
+              <div className="bg-slate-900 dark:bg-[#1f232c] px-4 py-3.5 text-white flex items-center justify-between border-b border-zinc-800">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-2 h-2 bg-emerald-400 rounded-full" />
                   <div>
-                    <h4 className="font-extrabold text-sm tracking-wide">MOTO-LIDER ЧАТ</h4>
-                    <p className="text-[10px] text-blue-100 opacity-90 font-medium">Менеджери онлайн</p>
+                    <h4 className="font-display font-bold text-sm tracking-tight">AutoPlumb Підтримка</h4>
+                    <p className="text-[11px] text-zinc-400">Менеджери на зв'язку</p>
                   </div>
                 </div>
-                
-                {/* Beautiful circle close button matching cart drawer style */}
+
                 <button
+                  type="button"
                   onClick={() => setIsOpen(false)}
-                  className="p-2 bg-white/10 hover:bg-white/20 text-white rounded-full transition-all cursor-pointer flex items-center justify-center border border-white/10 hover:border-white/20 active:scale-90 shadow-sm"
+                  className="w-9 h-9 bg-white/10 hover:bg-white/20 text-white rounded-xl transition-colors cursor-pointer flex items-center justify-center active:scale-95"
                   aria-label="Закрити чат"
                 >
-                  <X size={20} className="stroke-[2.5]" />
+                  <X size={18} />
                 </button>
               </div>
 
               {/* Body Content */}
-              <div className="flex-1 overflow-y-auto p-4 bg-gray-50/50 dark:bg-gray-950/30">
+              <div className="flex-1 overflow-y-auto p-4 bg-[#f5f6f8] dark:bg-[#111318]">
+                {chatNotice && (
+                  <div className="mb-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-200">
+                    {chatNotice}
+                  </div>
+                )}
                 {!isRegistered ? (
                   /* Registration Form */
                   <form onSubmit={handleRegister} className="h-full flex flex-col justify-center space-y-4 px-2">
@@ -332,19 +357,20 @@ export const CustomerChatWidget: React.FC = () => {
               {isRegistered && (
                 <form
                   onSubmit={handleSendMessage}
-                  className="p-3 border-t border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900 flex items-center space-x-2.5"
+                  className="p-3 border-t border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-[#181b22] flex items-center gap-2"
                 >
                   <input
                     type="text"
                     value={inputText}
                     onChange={(e) => setInputText(e.target.value)}
                     placeholder="Введіть повідомлення..."
-                    className="flex-1 px-4 py-2 bg-gray-50 dark:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm font-medium transition-all text-gray-900 dark:text-white"
+                    className="flex-1 min-h-[42px] px-3.5 py-2 bg-slate-100 dark:bg-[#111318] rounded-xl focus:outline-none text-sm text-slate-900 dark:text-white"
                   />
                   <button
                     type="submit"
                     disabled={!inputText.trim()}
-                    className="p-2.5 bg-blue-600 text-white rounded-full disabled:opacity-40 disabled:scale-100 hover:bg-blue-700 hover:scale-105 active:scale-95 transition-all text-sm flex items-center justify-center cursor-pointer shadow shadow-blue-600/10"
+                    aria-label="Надіслати"
+                    className="w-10 h-10 bg-slate-900 dark:bg-blue-600 text-white rounded-xl disabled:opacity-40 hover:bg-blue-600 active:scale-95 transition-all flex items-center justify-center cursor-pointer shrink-0"
                   >
                     <Send size={16} />
                   </button>

@@ -34,6 +34,12 @@ import { useTelegram } from './hooks/useTelegram';
 const AppContent = () => {
   const location = useLocation();
   const isAdminRoute = location.pathname.startsWith('/admin');
+  const isHomeRoute = location.pathname === '/';
+  const hideBottomNav =
+    isAdminRoute ||
+    location.pathname.startsWith('/product/') ||
+    location.pathname.startsWith('/checkout') ||
+    location.pathname.startsWith('/auth');
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
   const [isMaintenance, setIsMaintenance] = useState(false);
@@ -44,6 +50,10 @@ const AppContent = () => {
 
   // Initialize and synchronize Telegram WebApp native navigation and events
   useTelegram();
+
+  React.useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [location.pathname]);
 
   React.useEffect(() => {
     const handleQuota = () => setIsQuotaExceeded(true);
@@ -146,12 +156,26 @@ const AppContent = () => {
       {!isAdminRoute && (
         <>
           {isQuotaExceeded && (
-            <div className="bg-red-600 text-white py-2.5 px-4 text-center text-xs sm:text-sm font-bold flex items-center justify-center gap-3">
-              <Package size={16} />
-              <span>Вичерпано добовий ліміт запитів (Firestore Quota). Товари можуть тимчасово не відображатися.</span>
-              <button 
+            <div className="bg-amber-600 text-white py-2.5 px-4 text-center text-xs sm:text-sm font-medium flex flex-wrap items-center justify-center gap-2.5">
+              <Package size={16} className="shrink-0" />
+              <span>
+                Вичерпано денний ліміт читання Firestore (Free Tier). Товари в базі не втрачені — доступ відновиться після оновлення ліміту або переходу на платний режим бази.
+              </span>
+              {isAdmin && (
+                <a
+                  href="https://console.firebase.google.com/project/gen-lang-client-0044196245/firestore/databases/ai-studio-a1397c94-22c3-43d3-a78f-5805b37e46e3/data?openUpgradeDialog=true"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="underline font-bold hover:text-amber-100"
+                >
+                  Відкрити Firebase Console
+                </a>
+              )}
+              <button
+                type="button"
                 onClick={() => setIsQuotaExceeded(false)}
-                className="ml-2 opacity-70 hover:opacity-100 p-1 cursor-pointer"
+                aria-label="Закрити"
+                className="ml-1 opacity-80 hover:opacity-100 p-1 cursor-pointer"
               >
                 ✕
               </button>
@@ -193,7 +217,7 @@ const AppContent = () => {
           }}
         />
 
-        {!isAdminRoute && (
+        {!hideBottomNav && (
           <BottomNav 
             onCartOpen={() => setIsCartOpen(prev => !prev)}
             onCategoriesOpen={() => headerRef.current?.openMobileMenu()}
@@ -201,78 +225,74 @@ const AppContent = () => {
         )}
 
         <AnimatePresence>
-          {showBackToTop && !isAdminRoute && (
+          {showBackToTop && !isAdminRoute && !location.pathname.startsWith('/checkout') && !location.pathname.startsWith('/auth') && (
             <motion.button
               initial={{ opacity: 0, scale: 0.85 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.85 }}
               onClick={scrollToTop}
               aria-label="Догори"
-              className="fixed bottom-20 md:bottom-8 right-4 md:right-8 z-50 w-11 h-11 flex items-center justify-center bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md text-slate-800 dark:text-slate-100 rounded-xl shadow-lg border border-slate-200/80 dark:border-zinc-800 hover:bg-blue-600 hover:text-white hover:border-blue-600 transition-all active:scale-95 cursor-pointer"
+              className={`fixed left-3.5 md:left-auto md:right-24 md:bottom-6 z-40 w-11 h-11 flex items-center justify-center bg-white/95 dark:bg-[#1e222b]/95 backdrop-blur-md text-slate-800 dark:text-slate-100 rounded-2xl shadow-lg border border-slate-200/80 dark:border-zinc-800 hover:bg-slate-900 hover:text-white dark:hover:bg-blue-600 transition-all active:scale-95 cursor-pointer ${
+                hideBottomNav ? 'bottom-[78px]' : 'bottom-[70px]'
+              }`}
             >
-              <ArrowUp size={20} />
+              <ArrowUp size={18} />
             </motion.button>
           )}
         </AnimatePresence>
 
         {!isAdminRoute && (
-          <footer className="bg-[#181b22] text-zinc-300 pt-12 pb-24 md:pb-10 border-t border-zinc-800/80 transition-colors">
+          <footer className={`${isHomeRoute ? 'block' : 'hidden md:block'} bg-[#181b22] text-zinc-300 pt-10 sm:pt-12 pb-24 md:pb-10 border-t border-zinc-800/80 transition-colors`}>
             <div className="container mx-auto px-4 max-w-7xl">
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-8 pb-10 border-b border-zinc-800/80">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-6 sm:gap-8 pb-8 sm:pb-10 border-b border-zinc-800/80">
                 
                 {/* Column 1: Store info & Direct Contacts */}
-                <div className="space-y-3">
+                <div className="col-span-2 lg:col-span-1 space-y-3">
                   <Link to="/" className="inline-block">
                     <span className="text-xl font-display font-extrabold text-white tracking-tight">AutoPlumb</span>
                   </Link>
-                  <p className="text-xs text-zinc-400 leading-relaxed">
+                  <p className="text-xs text-zinc-400 leading-relaxed max-w-sm">
                     Інтернет-магазин автозапчастин, комплектуючих МТЗ/ЮМЗ та сантехніки з доставкою по Україні.
                   </p>
-                  <div className="space-y-2 pt-2 text-xs">
+                  <div className="space-y-1.5 pt-1 text-xs">
                     <div className="flex items-center gap-2">
-                      <span className="text-slate-400">Гаряча лінія:</span>
-                      <a href="tel:+380689180637" className="font-bold text-white hover:text-blue-400 transition-colors">
+                      <span className="text-zinc-400">Гаряча лінія:</span>
+                      <a href="tel:+380689180637" className="font-bold text-white hover:text-blue-400 transition-colors tabular-nums">
                         +380 68 918 0637
                       </a>
                     </div>
-                    <div className="text-slate-400">
-                      Графік роботи: <span className="text-slate-200">Пн–Сб: 08:30 – 19:00</span>
-                    </div>
-                    <div className="text-slate-400">
-                      Неділя: <span className="text-slate-200">прийом онлайн-замовлень</span>
+                    <div className="text-zinc-400">
+                      Графік: <span className="text-zinc-200">Пн–Сб 08:30–19:00</span> · Нд онлайн
                     </div>
                   </div>
                 </div>
 
                 {/* Column 2: Catalog Quick Links */}
-                <div className="space-y-4">
-                  <h4 className="text-xs font-bold text-white uppercase tracking-wider">Каталог товарів</h4>
-                  <ul className="space-y-2.5 text-xs text-slate-400">
+                <div className="space-y-3">
+                  <h4 className="text-xs font-bold text-white uppercase tracking-wider">Каталог</h4>
+                  <ul className="space-y-2 text-xs text-zinc-400">
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Запчастини для тракторів МТЗ / ЮМЗ</Link>
+                      <Link to="/" className="hover:text-white transition-colors">Трактори МТЗ / ЮМЗ</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Акумулятори та автоелектрика</Link>
+                      <Link to="/" className="hover:text-white transition-colors">Акумулятори та електрика</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Автохімія, оливи та фільтри</Link>
+                      <Link to="/" className="hover:text-white transition-colors">Оливи та фільтри</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Змішувачі та комплектуючі</Link>
+                      <Link to="/" className="hover:text-white transition-colors">Змішувачі та крани</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Опалення, радіатори та котли</Link>
-                    </li>
-                    <li>
-                      <Link to="/" className="hover:text-white transition-colors">Труби, фітинги та крани</Link>
+                      <Link to="/" className="hover:text-white transition-colors">Опалення та радіатори</Link>
                     </li>
                   </ul>
                 </div>
 
                 {/* Column 3: Customer Service */}
-                <div className="space-y-4">
+                <div className="space-y-3">
                   <h4 className="text-xs font-bold text-white uppercase tracking-wider">Покупцям</h4>
-                  <ul className="space-y-2.5 text-xs text-slate-400">
+                  <ul className="space-y-2 text-xs text-zinc-400">
                     <li>
                       <Link to="/order-tracking/search" className="hover:text-white transition-colors">Відстежити замовлення</Link>
                     </li>
@@ -280,37 +300,32 @@ const AppContent = () => {
                       <Link to="/legal/terms" className="hover:text-white transition-colors">Доставка та оплата</Link>
                     </li>
                     <li>
-                      <Link to="/legal/terms" className="hover:text-white transition-colors">Обмін та повернення 14 днів</Link>
+                      <Link to="/legal/terms" className="hover:text-white transition-colors">Повернення 14 днів</Link>
                     </li>
                     <li>
-                      <Link to="/legal/privacy" className="hover:text-white transition-colors">Політика конфіденційності</Link>
+                      <Link to="/legal/privacy" className="hover:text-white transition-colors">Конфіденційність</Link>
                     </li>
                     <li>
-                      <Link to="/legal/terms" className="hover:text-white transition-colors">Публічна оферта</Link>
-                    </li>
-                    <li>
-                      <Link to="/blog" className="hover:text-white transition-colors">Корисні статті та поради</Link>
+                      <Link to="/blog" className="hover:text-white transition-colors">Статті та поради</Link>
                     </li>
                   </ul>
                 </div>
 
                 {/* Column 4: Shipping & Payment Guarantees */}
-                <div className="space-y-4">
-                  <h4 className="text-xs font-bold text-white uppercase tracking-wider">Доставка та оплата</h4>
-                  <div className="space-y-3 text-xs text-slate-400">
+                <div className="col-span-2 lg:col-span-1 space-y-3">
+                  <h4 className="text-xs font-bold text-white uppercase tracking-wider">Доставка і оплата</h4>
+                  <div className="space-y-2.5 text-xs text-zinc-400">
                     <p className="leading-relaxed">
-                      Відправляємо замовлення щодня по всій території України службою <strong>Нова Пошта</strong>.
+                      Щоденна відправка по Україні службою <strong className="text-zinc-200">Нова Пошта</strong>.
                     </p>
-                    <div className="p-3 bg-slate-800/80 rounded-lg border border-slate-700/60 space-y-1.5">
-                      <div className="font-semibold text-slate-200">Оплата при отриманні:</div>
-                      <div className="text-[11px] text-slate-400">
-                        Перевіряйте товар у відділенні пошти перед оплатою (накладений платіж).
+                    <div className="p-3 bg-[#1f232c] rounded-xl border border-zinc-800 space-y-1">
+                      <div className="font-semibold text-zinc-200">Оплата при отриманні</div>
+                      <div className="text-[11px] text-zinc-400">
+                        Перевіряйте товар у відділенні перед оплатою (накладений платіж).
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-2 pt-1 text-[11px] text-slate-400">
-                      <span className="px-2 py-1 bg-slate-800 rounded border border-slate-700">Нова Пошта</span>
-                      <span className="px-2 py-1 bg-slate-800 rounded border border-slate-700">Накладений платіж</span>
-                      <span className="px-2 py-1 bg-slate-800 rounded border border-slate-700">Visa / Mastercard</span>
+                    <div className="text-[11px] text-zinc-500">
+                      Нова Пошта · Накладений платіж · Visa / Mastercard
                     </div>
                   </div>
                 </div>
@@ -318,14 +333,14 @@ const AppContent = () => {
               </div>
 
               {/* Bottom bar */}
-              <div className="pt-8 flex flex-col sm:flex-row justify-between items-center gap-4 text-xs text-slate-500">
+              <div className="pt-6 flex flex-col sm:flex-row justify-between items-center gap-3 text-xs text-zinc-500">
                 <div>
-                  © 2026 AutoPlumb. Офіційний інтернет-магазин запчастин та сантехніки. Всі права захищено.
+                  © 2026 AutoPlumb. Всі права захищено.
                 </div>
-                <div className="flex items-center gap-6">
-                  <Link to="/legal/privacy" className="hover:text-slate-300 transition-colors">Конфіденційність</Link>
-                  <Link to="/legal/terms" className="hover:text-slate-300 transition-colors">Оферта</Link>
-                  <Link to="/legal/cookies" className="hover:text-slate-300 transition-colors">Cookie</Link>
+                <div className="flex items-center gap-5">
+                  <Link to="/legal/privacy" className="hover:text-zinc-300 transition-colors">Конфіденційність</Link>
+                  <Link to="/legal/terms" className="hover:text-zinc-300 transition-colors">Оферта</Link>
+                  <Link to="/legal/cookies" className="hover:text-zinc-300 transition-colors">Cookie</Link>
                 </div>
               </div>
             </div>

@@ -7,7 +7,6 @@ export const WHOLE_VEHICLE_PATTERNS = [
   'gomotors.net',
   'fahrzeugbilder.de',
   'cut-out/matiz',
-  'cut-out',
   'daxstreet.com',
   'car-review',
   'autobild.de',
@@ -89,7 +88,7 @@ export const GENERIC_UNSPLASH_IDS = [
   'photo-1504328345606-18bbc8c9d7d1', // Generic metal
 ];
 
-// Watermark domains that must be rejected to prevent watermarked images in UI
+// Watermark domains that must be rejected to prevent watermarked stock-agency images in UI
 export const WATERMARK_DOMAINS = [
   'shutterstock',
   'istockphoto',
@@ -101,23 +100,10 @@ export const WATERMARK_DOMAINS = [
   'imimg.com',
   '5.imimg',
   'vseinstrumenti',
-  'ladapower',
-  'virok.com.ua',
   'made-in-china',
-  'teplolinia',
-  'vent-ustriy',
-  'santehkompleks',
-  'zelezyka.com.ua',
-  'motodrug.com.ua',
-  'spark-store',
-  'auto-sklad',
   'prom.ua/watermark',
-  'aliexpress',
-  'alicdn',
   'dcdieseltx.com',
   'dcdieseltx',
-  'glotr.uz',
-  'files.glotr.uz',
 ];
 
 // Known off-topic, broken, or mismatched photo URLs from previous scrapers
@@ -144,9 +130,9 @@ export const KNOWN_OFF_TOPIC_OR_BAD_URLS = [
   'nwyaaoxyqfjthwwr', // eBay drive shaft misassigned across tractor parts and transfer cases
   'fpkdqo7n5cojlq4m1aeum9lzwl3e46pbwlahzxvf', // Caliper photo misassigned across brake pins, repair kits, grease
   '36576-kolodka-torm-disk', // ATL hotlinked photo misassigned across brake levers, lines, boosters
-  'glotr.uz', // Watermarked polypropylene pipes misassigned to water pumps
   'b6c91d81cc22b408b861dd1122f81d50', // 3 watermarked pipes on glotr.uz
   'photo-1542013936693-884638332954', // Kitchen tap splashing water misassigned across toilet valves, hoses, pipes
+  'blog_what_is_it_-_heater_matrix_1', // Halftone blog schematic misassigned to hoses
 ];
 
 /**
@@ -365,14 +351,30 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
     '/images/starter_clean.jpg',
   ],
 
+  // Radiator & Coolant Hoses (Патрубок радіатора, патрубок пічки, шланг охолодження)
+  radiator_hose: [
+    '/images/radiator_hose_clean.jpg',
+  ],
+
+  // CV Joint & Steering Dust Boots (Пильовик ШРКШ, пильовик рульової, захисний чохол)
+  dust_boot: [
+    '/images/dust_boot_clean.jpg',
+  ],
+
+  // Spray Paint Guns & Airbrushes (Пістолет фарбувальний, краскопульт)
+  spray_gun: [
+    '/images/spray_gun_clean.jpg',
+  ],
+
   // Radiator Cooling (Радіатор системи охолодження)
   cooling_radiator: [
+    '/images/heater_core_clean.jpg',
     'https://www.radiatortube.com/upload/6421/full-aluminum-radiator_529812.jpg',
   ],
 
   // Heater Radiator (Радіатор обігрівача / пічки)
   heater_radiator: [
-    'https://cdn.shopify.com/s/files/1/0697/6746/3162/files/blog_What_is_it_-_Heater_Matrix_1.jpg',
+    '/images/heater_core_clean.jpg',
   ],
 
   // Thermostats (Термостат)
@@ -584,6 +586,10 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
 };
 
 export const CURATED_CATEGORY_PHOTOS = ACCURATE_PART_PHOTOS;
+
+export const ALL_CURATED_PHOTO_URLS = new Set<string>(
+  Object.values(ACCURATE_PART_PHOTOS).flat()
+);
 
 /**
  * Checks if a given image URL is an inappropriate stock photo, whole car photo,
@@ -950,6 +956,15 @@ export function getCuratedFallback(
   if (text.includes('сальник') || text.includes('манжет')) {
     return pick(ACCURATE_PART_PHOTOS.oil_seals);
   }
+  if (text.includes('пильовик') || text.includes('пыльник') || (text.includes('чохол') && (text.includes('шркш') || text.includes('шрус') || text.includes('куліс') || text.includes('захисн') || text.includes('рульов')))) {
+    return pick(ACCURATE_PART_PHOTOS.dust_boot);
+  }
+  if (text.includes('патрубок') || (text.includes('шланг') && !text.includes('гальм') && !text.includes('душ') && type !== 'plumbing')) {
+    return pick(ACCURATE_PART_PHOTOS.radiator_hose);
+  }
+  if (text.includes('фарбувальн') || text.includes('краскопульт') || text.includes('аерограф') || (text.includes('пістолет') && !text.includes('монтаж') && type !== 'plumbing')) {
+    return pick(ACCURATE_PART_PHOTOS.spray_gun);
+  }
   if (text.includes('ремінь') || text.includes('ремень')) {
     return pick(ACCURATE_PART_PHOTOS.drive_belt);
   }
@@ -1106,6 +1121,7 @@ export function getCuratedFallback(
   if (catLower.includes('акумулятор')) return pick(ACCURATE_PART_PHOTOS.battery);
   if (catLower.includes('ходова') || catLower.includes('підвіска')) return pick(ACCURATE_PART_PHOTOS.shock_absorber);
   if (catLower.includes('двигун') || catLower.includes('гбц')) return pick(ACCURATE_PART_PHOTOS.valve_cover);
+  if (catLower.includes('охолоджен') || catLower.includes('опален')) return pick(ACCURATE_PART_PHOTOS.radiator_hose);
   if (catLower.includes('трансмісія') || catLower.includes('кпп')) return pick(ACCURATE_PART_PHOTOS.drive_shaft);
   if (catLower.includes('оптика') || catLower.includes('фари')) return pick(ACCURATE_PART_PHOTOS.optics_headlight);
   if (catLower.includes('олив') || catLower.includes('хімія')) return pick(ACCURATE_PART_PHOTOS.car_chemicals);
@@ -1113,7 +1129,16 @@ export function getCuratedFallback(
   if (catLower.includes('кріплення') || catLower.includes('метиз')) return pick(ACCURATE_PART_PHOTOS.fasteners_hardware);
   if (type === 'plumbing' || catLower.includes('сантех')) return pick(ACCURATE_PART_PHOTOS.plumbing_pipes);
 
-  return pick(ACCURATE_PART_PHOTOS.tools);
+  // Rotate cleanly across varied auto studio photos instead of clamping everything to 1 single tools image
+  const generalAutoPool = [
+    '/images/auto_bolts_clean.jpg',
+    '/images/bushings_clean.jpg',
+    '/images/drive_belt_clean.jpg',
+    '/images/oil_filter_clean.jpg',
+    '/images/radiator_hose_clean.jpg',
+    '/images/auto_sensor_clean.jpg',
+  ];
+  return generalAutoPool[seed % generalAutoPool.length];
 }
 
 /**

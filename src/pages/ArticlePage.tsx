@@ -1,17 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
-import { motion } from 'motion/react';
-import { Calendar, User, Clock, ArrowLeft, Share2, Bookmark, Facebook, Twitter, Link as LinkIcon, ChevronRight } from 'lucide-react';
+import { Calendar, ArrowLeft, Share2, Check, ChevronRight, BookOpen } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { BlogPost } from './BlogPage';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
+import { triggerHaptic } from '../lib/telegram';
 
 export const ArticlePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const [post, setPost] = useState<BlogPost | null>(null);
   const [relatedPosts, setRelatedPosts] = useState<BlogPost[]>([]);
   const [loading, setLoading] = useState(true);
+  const [copied, setCopied] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -21,7 +22,6 @@ export const ArticlePage: React.FC = () => {
       try {
         let postData: BlogPost | null = null;
 
-        // 1. Try fetching from Supabase
         const { data } = await supabase
           .from('blog')
           .select('*')
@@ -37,7 +37,6 @@ export const ArticlePage: React.FC = () => {
             createdAt: rawPost.created_at || rawPost.createdAt || new Date().toISOString()
           };
         } else {
-          // 2. Fall back to local posts
           const fb = fallbackBlogPosts.find(p => p.id === id);
           if (fb) {
             postData = fb as BlogPost;
@@ -46,27 +45,29 @@ export const ArticlePage: React.FC = () => {
 
         if (postData) {
           setPost(postData);
-          
-          // Fetch related posts from Supabase or Fallback
+
           const { data: related } = await supabase
             .from('blog')
             .select('*')
             .eq('category', postData.category)
             .neq('id', id)
             .limit(3);
-          
+
           if (related && related.length > 0) {
-            setRelatedPosts(related.map(p => ({
-              ...p,
-              image: (p as any).image_url || (p as any).image || '',
-              readTime: (p as any).read_time || (p as any).readTime || '',
-              createdAt: (p as any).created_at || (p as any).createdAt || new Date().toISOString()
-            })) as BlogPost[]);
+            setRelatedPosts(
+              related.map(p => ({
+                ...p,
+                image: (p as any).image_url || (p as any).image || '',
+                readTime: (p as any).read_time || (p as any).readTime || '',
+                createdAt: (p as any).created_at || (p as any).createdAt || new Date().toISOString()
+              })) as BlogPost[]
+            );
           } else {
-            // Fallback related posts
-            setRelatedPosts(fallbackBlogPosts
-              .filter(p => p.category === postData!.category && p.id !== id)
-              .slice(0, 3) as BlogPost[]);
+            setRelatedPosts(
+              fallbackBlogPosts
+                .filter(p => p.category === postData!.category && p.id !== id)
+                .slice(0, 3) as BlogPost[]
+            );
           }
         } else {
           navigate('/blog');
@@ -82,23 +83,30 @@ export const ArticlePage: React.FC = () => {
     window.scrollTo(0, 0);
   }, [id, navigate]);
 
-  const handleShare = () => {
+  const handleShare = async () => {
+    triggerHaptic('selection');
     if (navigator.share) {
-      navigator.share({
-        title: post?.title,
-        text: post?.excerpt,
-        url: window.location.href,
-      });
-    } else {
-      navigator.clipboard.writeText(window.location.href);
-      alert('Посилання скопійовано!');
+      try {
+        await navigator.share({
+          title: post?.title,
+          text: post?.excerpt,
+          url: window.location.href
+        });
+        return;
+      } catch {}
     }
+
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2200);
+    } catch {}
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900">
-        <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div>
+      <div className="min-h-[70vh] flex items-center justify-center bg-[#f5f6f8] dark:bg-[#111318]">
+        <div className="animate-spin rounded-full h-10 w-10 border-2 border-slate-300 border-t-blue-600" />
       </div>
     );
   }
@@ -106,163 +114,136 @@ export const ArticlePage: React.FC = () => {
   if (!post) return null;
 
   return (
-    <div className="min-h-screen bg-white dark:bg-gray-900">
-      {/* Hero Section */}
-      <div className="relative h-[60vh] min-h-[400px] w-full overflow-hidden">
-        <img 
-          src={post.image || `https://picsum.photos/seed/${post.id}/1920/1080`} 
-          alt={post.title}
-          className="w-full h-full object-cover"
-          referrerPolicy="no-referrer"
-        />
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent" />
-        
-        <div className="absolute inset-0 flex flex-col justify-end p-8 md:p-16">
+    <div className="min-h-[calc(100vh-52px)] bg-[#f5f6f8] dark:bg-[#111318] pb-24 md:pb-14 transition-colors">
+      {/* Compact Hero Section */}
+      <div className="relative h-56 sm:h-[380px] w-full overflow-hidden bg-gradient-to-br from-slate-900 to-blue-950">
+        {post.image ? (
+          <img
+            src={post.image}
+            alt={post.title}
+            className="w-full h-full object-cover"
+            referrerPolicy="no-referrer"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center text-white/15">
+            <BookOpen size={72} />
+          </div>
+        )}
+        <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/10" />
+
+        <div className="absolute inset-0 flex flex-col justify-end p-4 sm:p-10">
           <div className="max-w-4xl mx-auto w-full">
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="flex items-center space-x-2 mb-6"
-            >
-              <Link to="/blog" className="px-4 py-2 bg-white/20 backdrop-blur-md text-white text-xs font-black rounded-full uppercase tracking-wider hover:bg-white/30 transition-all">
+            <div className="flex flex-wrap items-center gap-2 mb-2.5">
+              <Link
+                to="/blog"
+                className="px-2.5 py-1 bg-white/20 backdrop-blur-md text-white text-[11px] font-bold rounded-lg uppercase tracking-wider hover:bg-white/30 transition-all"
+              >
                 {post.category}
               </Link>
-              <span className="text-white/60 text-xs font-bold uppercase tracking-widest">• {post.readTime} читання</span>
-            </motion.div>
-            
-            <motion.h1 
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.1 }}
-              className="text-4xl md:text-6xl font-black text-white mb-8 leading-tight"
-            >
+              {post.readTime && (
+                <span className="text-white/75 text-xs font-medium">· {post.readTime}</span>
+              )}
+            </div>
+
+            <h1 className="text-xl sm:text-4xl font-display font-extrabold text-white mb-3 leading-tight text-balance">
               {post.title}
-            </motion.h1>
-            
-            <motion.div 
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ delay: 0.2 }}
-              className="flex items-center space-x-6 text-white/80"
-            >
-              <div className="flex items-center space-x-3">
-                <div className="w-10 h-10 bg-blue-600 rounded-full flex items-center justify-center text-white font-black">
-                  {post.author[0]}
+            </h1>
+
+            <div className="flex items-center gap-4 text-white/80 text-xs">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 bg-blue-600 rounded-lg flex items-center justify-center text-white font-bold text-xs">
+                  {(post.author?.[0] || 'A').toUpperCase()}
                 </div>
-                <div>
-                  <div className="text-sm font-bold">{post.author}</div>
-                  <div className="text-xs text-white/60">Автор статті</div>
-                </div>
+                <span className="font-semibold">{post.author}</span>
               </div>
-              <div className="h-8 w-px bg-white/20" />
-              <div className="flex items-center space-x-2 text-sm font-bold">
-                <Calendar size={18} />
-                <span>{new Date(post.createdAt).toLocaleDateString()}</span>
+              <div className="flex items-center gap-1.5">
+                <Calendar size={14} />
+                <span>{new Date(post.createdAt).toLocaleDateString('uk-UA')}</span>
               </div>
-            </motion.div>
+            </div>
           </div>
         </div>
       </div>
 
       {/* Content Section */}
-      <div className="container mx-auto px-4 py-16">
-        <div className="max-w-4xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-16">
-          {/* Sidebar Left - Social Share */}
-          <div className="hidden lg:block lg:col-span-1">
-            <div className="sticky top-32 space-y-4">
-              <button onClick={handleShare} className="w-12 h-12 bg-gray-50 dark:bg-gray-800 text-gray-400 hover:text-blue-600 rounded-2xl flex items-center justify-center transition-all">
-                <Share2 size={20} />
-              </button>
-              <button className="w-12 h-12 bg-gray-50 dark:bg-gray-800 text-gray-400 hover:text-red-500 rounded-2xl flex items-center justify-center transition-all">
-                <Bookmark size={20} />
-              </button>
-              <div className="h-8 w-px bg-gray-100 dark:bg-gray-800 mx-auto my-4" />
-              <button className="w-12 h-12 bg-gray-50 dark:bg-gray-800 text-gray-400 hover:text-blue-600 rounded-2xl flex items-center justify-center transition-all">
-                <Facebook size={20} />
-              </button>
-              <button className="w-12 h-12 bg-gray-50 dark:bg-gray-800 text-gray-400 hover:text-blue-400 rounded-2xl flex items-center justify-center transition-all">
-                <Twitter size={20} />
-              </button>
+      <div className="container mx-auto px-3.5 sm:px-4 py-5 sm:py-10">
+        <div className="max-w-4xl mx-auto bg-white dark:bg-[#181b22] rounded-2xl border border-slate-200/80 dark:border-zinc-800 p-4 sm:p-8">
+          <div className="prose prose-sm sm:prose-lg dark:prose-invert max-w-none">
+            <div className="markdown-body">
+              <Markdown>{post.content}</Markdown>
             </div>
           </div>
 
-          {/* Main Content */}
-          <div className="lg:col-span-11">
-            <div className="prose prose-lg dark:prose-invert max-w-none">
-              <div className="markdown-body">
-                <Markdown>{post.content}</Markdown>
-              </div>
-            </div>
+          <div className="mt-8 pt-5 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={handleShare}
+              className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 bg-slate-100 dark:bg-zinc-800 text-slate-800 dark:text-zinc-200 rounded-xl text-xs sm:text-sm font-bold hover:bg-slate-200 dark:hover:bg-zinc-700 transition-all cursor-pointer"
+            >
+              {copied ? <Check size={16} className="text-emerald-500" /> : <Share2 size={16} />}
+              <span>{copied ? 'Посилання скопійовано' : 'Поділитися'}</span>
+            </button>
 
-            {/* Tags / Footer */}
-            <div className="mt-16 pt-16 border-t border-gray-100 dark:border-gray-800">
-              <div className="flex flex-wrap items-center justify-between gap-8">
-                <div className="flex items-center space-x-4">
-                  <span className="text-sm font-black text-gray-400 uppercase tracking-widest">Поділитися:</span>
-                  <div className="flex space-x-2">
-                    <button onClick={handleShare} className="p-3 bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-600 transition-all">
-                      <LinkIcon size={18} />
-                    </button>
-                    <button className="p-3 bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-600 transition-all">
-                      <Facebook size={18} />
-                    </button>
-                    <button className="p-3 bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-400 rounded-xl hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-600 transition-all">
-                      <Twitter size={18} />
-                    </button>
-                  </div>
-                </div>
-                
-                <button 
-                  onClick={() => navigate('/blog')}
-                  className="flex items-center space-x-2 text-blue-600 font-black hover:underline"
-                >
-                  <ArrowLeft size={18} />
-                  <span>Повернутися до блогу</span>
-                </button>
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/blog')}
+              className="min-h-[42px] inline-flex items-center gap-1.5 text-sm text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer"
+            >
+              <ArrowLeft size={16} />
+              <span>Усі статті</span>
+            </button>
           </div>
         </div>
       </div>
 
       {/* Related Posts */}
       {relatedPosts.length > 0 && (
-        <div className="bg-gray-50 dark:bg-gray-800/50 py-24">
-          <div className="container mx-auto px-4">
-            <div className="max-w-6xl mx-auto">
-              <div className="flex items-center justify-between mb-12">
-                <h2 className="text-3xl font-black text-gray-900 dark:text-white">Схожі статті</h2>
-                <Link to="/blog" className="flex items-center space-x-2 text-blue-600 font-bold hover:underline">
-                  <span>Всі статті</span>
-                  <ChevronRight size={18} />
-                </Link>
-              </div>
-              
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-                {relatedPosts.map(p => (
-                  <Link 
-                    key={p.id} 
-                    to={`/blog/${p.id}`}
-                    className="group bg-white dark:bg-gray-800 rounded-[32px] overflow-hidden border border-gray-100 dark:border-gray-700 shadow-sm hover:shadow-xl transition-all"
-                  >
-                    <div className="h-48 overflow-hidden">
-                      <img 
-                        src={p.image || `https://picsum.photos/seed/${p.id}/600/400`} 
-                        className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" 
+        <div className="container mx-auto px-3.5 sm:px-4 pt-2 pb-6">
+          <div className="max-w-4xl mx-auto">
+            <div className="flex items-center justify-between mb-4">
+              <h2 className="text-lg sm:text-2xl font-display font-extrabold text-slate-900 dark:text-white">
+                Схожі статті
+              </h2>
+              <Link
+                to="/blog"
+                className="flex items-center gap-1 text-xs sm:text-sm text-blue-600 dark:text-blue-400 font-bold hover:underline"
+              >
+                <span>Всі статті</span>
+                <ChevronRight size={16} />
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+              {relatedPosts.map(p => (
+                <Link
+                  key={p.id}
+                  to={`/blog/${p.id}`}
+                  className="group bg-white dark:bg-[#181b22] rounded-2xl overflow-hidden border border-slate-200/80 dark:border-zinc-800 hover:shadow-md transition-all"
+                >
+                  <div className="h-32 overflow-hidden bg-gradient-to-br from-slate-800 to-blue-900">
+                    {p.image ? (
+                      <img
+                        src={p.image}
+                        alt={p.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         referrerPolicy="no-referrer"
                       />
-                    </div>
-                    <div className="p-6">
-                      <h3 className="font-black text-gray-900 dark:text-white mb-2 line-clamp-2 group-hover:text-blue-600 transition-colors">
-                        {p.title}
-                      </h3>
-                      <div className="text-xs text-gray-400 font-bold uppercase tracking-widest">
-                        {new Date(p.createdAt).toLocaleDateString()}
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center text-white/25">
+                        <BookOpen size={32} />
                       </div>
+                    )}
+                  </div>
+                  <div className="p-3.5">
+                    <h3 className="font-bold text-sm text-slate-900 dark:text-white mb-1 line-clamp-2 group-hover:text-blue-600 transition-colors">
+                      {p.title}
+                    </h3>
+                    <div className="text-[11px] text-slate-400 font-medium">
+                      {new Date(p.createdAt).toLocaleDateString('uk-UA')}
                     </div>
-                  </Link>
-                ))}
-              </div>
+                  </div>
+                </Link>
+              ))}
             </div>
           </div>
         </div>

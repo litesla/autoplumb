@@ -32,10 +32,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         <Link
           to="/"
           onClick={() => triggerHaptic('selection')}
-          className={`flex flex-col items-center justify-center flex-1 min-h-[44px] transition-colors ${
+          className={`relative flex flex-col items-center justify-center flex-1 min-h-[44px] transition-colors ${
             isActive('/') ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-zinc-400'
           }`}
         >
+          {isActive('/') && (
+            <span className="absolute top-0 w-6 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+          )}
           <Home size={20} strokeWidth={isActive('/') ? 2.2 : 1.75} />
           <span className="text-[10px] font-medium mt-0.5">Головна</span>
         </Link>
@@ -46,7 +49,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
             triggerHaptic('light');
             onCategoriesOpen();
           }}
-          className="flex flex-col items-center justify-center flex-1 min-h-[44px] text-slate-500 dark:text-zinc-400"
+          className="flex flex-col items-center justify-center flex-1 min-h-[44px] text-slate-500 dark:text-zinc-400 active:text-slate-900 dark:active:text-white"
         >
           <LayoutGrid size={20} strokeWidth={1.75} />
           <span className="text-[10px] font-medium mt-0.5">Каталог</span>
@@ -76,10 +79,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
         <Link
           to="/wishlist"
           onClick={() => triggerHaptic('selection')}
-          className={`flex flex-col items-center justify-center flex-1 min-h-[44px] transition-colors ${
+          className={`relative flex flex-col items-center justify-center flex-1 min-h-[44px] transition-colors ${
             isActive('/wishlist') ? 'text-rose-500' : 'text-slate-500 dark:text-zinc-400'
           }`}
         >
+          {isActive('/wishlist') && (
+            <span className="absolute top-0 w-6 h-0.5 rounded-full bg-rose-500" />
+          )}
           <div className="relative">
             <Heart size={20} strokeWidth={1.75} className={wishlist.length > 0 ? 'fill-rose-500 text-rose-500' : ''} />
             {wishlist.length > 0 && (
@@ -107,10 +113,13 @@ export const BottomNav: React.FC<BottomNavProps> = ({
           <Link
             to="/profile"
             onClick={() => triggerHaptic('selection')}
-            className={`flex flex-col items-center justify-center flex-1 min-h-[44px] transition-colors ${
+            className={`relative flex flex-col items-center justify-center flex-1 min-h-[44px] transition-colors ${
               isActive('/profile') ? 'text-blue-600 dark:text-blue-400' : 'text-slate-500 dark:text-zinc-400'
             }`}
           >
+            {isActive('/profile') && (
+              <span className="absolute top-0 w-6 h-0.5 rounded-full bg-blue-600 dark:bg-blue-400" />
+            )}
             <User size={20} strokeWidth={isActive('/profile') ? 2.2 : 1.75} />
             <span className="text-[10px] font-medium mt-0.5">Профіль</span>
           </Link>

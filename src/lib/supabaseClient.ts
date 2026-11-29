@@ -15,18 +15,19 @@ import {
   getCountFromServer,
   writeBatch,
   Timestamp,
+  limit as fsLimit,
 } from 'firebase/firestore';
 import { db, auth } from './firebase';
-import { TOP_RECOMMENDED_PRODUCTS, SPECIAL_RECOMMENDED_PRODUCTS } from '../data/recommendedProducts';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
-import { getCuratedFallback } from '../services/productImageService';
 
 const STORAGE_PREFIX = 'autoplumb_db_';
 const IDB_NAME = 'autoplumb_firestore_cache';
 const IDB_STORE = 'catalog';
 const IDB_VERSION = 1;
 const CATALOG_CACHE_KEY = 'products_v1';
-const CATALOG_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const COUNT_STORAGE_KEY = 'products_count_v1';
+const COUNT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 const memoryCache = new Map<string, any>();
 
@@ -258,20 +259,7 @@ export async function getCatalogCacheInfo(): Promise<{ cachedCount: number; upda
   return { cachedCount: idb?.items?.length || 0, updatedAt: idb?.updatedAt || null };
 }
 
-// ==================== Fallback Curated Data ====================
-
-const initialProducts = [...TOP_RECOMMENDED_PRODUCTS, ...SPECIAL_RECOMMENDED_PRODUCTS].map((p, idx) => {
-  const resolvedImg = p.image || getCuratedFallback(p.name, p.type || 'auto', p.category, p.id || `prod-${idx + 1}`);
-  return {
-    ...p,
-    id: p.id || `prod-${idx + 1}`,
-    image: resolvedImg,
-    image_url: resolvedImg,
-    created_at: new Date(Date.now() - idx * 3600000).toISOString(),
-    specs: (p as any).specs || {},
-    type: p.type || 'auto',
-  };
-});
+// ==================== Initial Fallback Content (Non-Catalog Settings & Blog) ====================
 
 const initialContent = [
   {
@@ -322,8 +310,14 @@ function emitDbChange(table: string, data: any[]) {
 // ==================== Firestore Loaders ====================
 
 async function getServerProductsCount(): Promise<number> {
-  if (cachedCountValue !== null && Date.now() - cachedCountTimestamp < 60_000) {
+  if (cachedCountValue !== null && Date.now() - cachedCountTimestamp < COUNT_TTL_MS) {
     return cachedCountValue;
+  }
+  const storedCount = getStorage<{ count: number; ts: number } | null>(COUNT_STORAGE_KEY, null);
+  if (storedCount && typeof storedCount.count === 'number' && Date.now() - storedCount.ts < COUNT_TTL_MS) {
+    cachedCountValue = storedCount.count;
+    cachedCountTimestamp = storedCount.ts;
+    return storedCount.count;
   }
   if (inFlightCountPromise) return inFlightCountPromise;
 
@@ -333,12 +327,14 @@ async function getServerProductsCount(): Promise<number> {
       const count = snap.data().count;
       cachedCountValue = count;
       cachedCountTimestamp = Date.now();
+      setStorage(COUNT_STORAGE_KEY, { count, ts: cachedCountTimestamp });
       return count;
     } catch (err) {
       notifyQuotaIfNeeded(err);
       if (memoryProducts) return memoryProducts.length;
       const idb = await readIdbCatalog();
       if (idb?.items?.length) return idb.items.length;
+      if (storedCount && typeof storedCount.count === 'number') return storedCount.count;
       throw err;
     } finally {
       inFlightCountPromise = null;
@@ -361,19 +357,9 @@ async function loadAllProducts(): Promise<any[]> {
     const idbFresh = idb && idb.items && idb.items.length > 0 && Date.now() - idb.updatedAt < CATALOG_TTL_MS;
 
     if (idbFresh) {
-      try {
-        const serverCount = await getServerProductsCount();
-        if (serverCount === idb.items.length) {
-          memoryProducts = idb.items;
-          memoryProductsTimestamp = idb.updatedAt;
-          return memoryProducts;
-        }
-      } catch {
-        // Use fresh IndexedDB cache if count check failed offline/quota
-        memoryProducts = idb.items;
-        memoryProductsTimestamp = idb.updatedAt;
-        return memoryProducts;
-      }
+      memoryProducts = idb.items;
+      memoryProductsTimestamp = idb.updatedAt;
+      return memoryProducts;
     }
 
     try {
@@ -387,17 +373,19 @@ async function loadAllProducts(): Promise<any[]> {
       memoryProductsTimestamp = Date.now();
       cachedCountValue = items.length;
       cachedCountTimestamp = Date.now();
+      setStorage(COUNT_STORAGE_KEY, { count: items.length, ts: cachedCountTimestamp });
       writeIdbCatalog(items).catch(() => {});
       return items;
     } catch (err) {
       notifyQuotaIfNeeded(err);
-      console.warn('Firestore products load failed, checking cached fallback:', err);
+      console.warn('Firestore products load failed, checking cached IndexedDB catalog:', err);
+      // Only return real DB items previously cached in IndexedDB; never substitute fake demo products
       if (idb?.items?.length) {
         memoryProducts = idb.items;
-        memoryProductsTimestamp = idb.updatedAt;
+        memoryProductsTimestamp = Date.now();
         return idb.items;
       }
-      return initialProducts;
+      return [];
     } finally {
       inFlightCatalogPromise = null;
     }
@@ -424,8 +412,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
         return [];
       } catch (err) {
         notifyQuotaIfNeeded(err);
-        const fb = initialProducts.find((p) => String(p.id) === targetId);
-        return fb ? [fb] : [];
+        return [];
       }
     }
     return loadAllProducts();
@@ -1143,13 +1130,105 @@ async function executeFirestoreQuery(
     try {
       const totalCount = await getServerProductsCount();
       return { data: [], status: 200, totalCount, start: 0, end: Math.max(0, totalCount - 1), isSingle: false };
-    } catch {
-      const fallbackTotal = memoryProducts?.length || initialProducts.length;
-      return { data: [], status: 200, totalCount: fallbackTotal, start: 0, end: Math.max(0, fallbackTotal - 1), isSingle: false };
+    } catch (err: any) {
+      if (memoryProducts?.length) {
+        const cachedTotal = memoryProducts.length;
+        return { data: [], status: 200, totalCount: cachedTotal, start: 0, end: Math.max(0, cachedTotal - 1), isSingle: false };
+      }
+      return {
+        data: { message: isQuotaError(err) ? 'Перевищено денну квоту Firestore' : (err?.message || 'Помилка Firestore'), code: isQuotaError(err) ? 'RESOURCE_EXHAUSTED' : 'FIRESTORE_ERR' },
+        status: isQuotaError(err) ? 429 : 500,
+        totalCount: 0,
+        start: 0,
+        end: 0,
+        isSingle: false,
+      };
     }
   }
 
-  let items = [...(await loadTableFromFirestore(table, simpleFilters))];
+  let items: any[] = [];
+  let fastPathTotalCount: number | null = null;
+
+  // Determine requested slice window before deciding whether a full 11k scan is needed
+  let reqStart = 0;
+  let reqEnd = -1;
+  const preRangeHeader = headers?.get('range');
+  if (preRangeHeader) {
+    const m = preRangeHeader.match(/(\d+)-(\d+)/);
+    if (m) {
+      reqStart = parseInt(m[1], 10);
+      reqEnd = parseInt(m[2], 10);
+    }
+  } else {
+    const lp = url.searchParams.get('limit');
+    const op = url.searchParams.get('offset');
+    if (op) reqStart = parseInt(op, 10);
+    if (lp) reqEnd = reqStart + parseInt(lp, 10) - 1;
+  }
+
+  // Quota-saving Firestore fast-path: if memory & IndexedDB aren't populated yet, avoid downloading all 11k docs for small paginated/hero/brand calls
+  const canUseFastProductSlice =
+    table === 'products' &&
+    !isHeadOnly &&
+    !memoryProducts &&
+    orGroups.length === 0 &&
+    reqEnd >= 0 &&
+    reqEnd < 160 &&
+    simpleFilters.every((f) => {
+      if (f.op === 'eq' && ['type', 'category', 'brand', 'article'].includes(f.col)) return true;
+      if (f.col === 'brand' && f.op === 'not' && f.rawVal === 'is.null') return true;
+      // Default price range 0..50000 does not require full collection scan
+      if (f.col === 'price' && f.op === 'gte' && Number(decodeURIComponent(f.rawVal)) <= 0) return true;
+      if (f.col === 'price' && f.op === 'lte' && Number(decodeURIComponent(f.rawVal)) >= 50000) return true;
+      return false;
+    });
+
+  let usedFastPath = false;
+  if (canUseFastProductSlice) {
+    const idbCheck = await readIdbCatalog();
+    if (idbCheck && idbCheck.items && idbCheck.items.length > 0) {
+      // IndexedDB has real cached catalog — loadAllProducts will serve from IDB with 0 Firestore reads!
+      usedFastPath = false;
+    } else {
+      try {
+        const whereClauses: any[] = [];
+        for (const f of simpleFilters) {
+          if (f.op === 'eq' && ['type', 'category', 'brand', 'article'].includes(f.col)) {
+            whereClauses.push(where(f.col, '==', decodeURIComponent(f.rawVal)));
+          }
+        }
+        const fetchLimit = reqEnd <= 15 ? Math.max(reqEnd + 1, 12) : Math.min(200, Math.max(48, reqEnd + 1));
+        const fsQ = query(collection(db, 'products'), ...whereClauses, fsLimit(fetchLimit));
+        const snap = await getDocs(fsQ);
+        items = snap.docs.map((d) => normalizeDoc('products', d.id, d.data()));
+        usedFastPath = true;
+        if (items.length >= fetchLimit) {
+          try {
+            fastPathTotalCount = await getServerProductsCount();
+          } catch {
+            fastPathTotalCount = items.length;
+          }
+        }
+      } catch (fastErr: any) {
+        notifyQuotaIfNeeded(fastErr);
+        return {
+          data: {
+            message: isQuotaError(fastErr) ? 'Перевищено денну квоту Firestore' : (fastErr?.message || 'Помилка завантаження товарів'),
+            code: isQuotaError(fastErr) ? 'RESOURCE_EXHAUSTED' : 'FIRESTORE_ERR',
+          },
+          status: isQuotaError(fastErr) ? 429 : 500,
+          totalCount: 0,
+          start: 0,
+          end: 0,
+          isSingle,
+        };
+      }
+    }
+  }
+
+  if (!usedFastPath) {
+    items = [...(await loadTableFromFirestore(table, simpleFilters))];
+  }
 
   // Apply simple column filters
   for (const f of simpleFilters) {
@@ -1191,7 +1270,7 @@ async function executeFirestoreQuery(
     });
   }
 
-  const totalCount = items.length;
+  const totalCount = fastPathTotalCount !== null ? Math.max(fastPathTotalCount, items.length) : items.length;
 
   let start = 0;
   let end = Math.max(0, totalCount - 1);

@@ -11,7 +11,8 @@ import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
 import { supabase, invalidateProductsCache } from '../lib/supabaseClient';
-import { auth, firebaseConfig, signInWithGoogle, testConnection } from '../lib/firebase';
+import { auth, db, firebaseConfig, signInWithGoogle, testConnection } from '../lib/firebase';
+import { collection, getDocs, writeBatch, doc } from 'firebase/firestore';
 import { getColumnMapping, ColumnMapping } from '../services/geminiService';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
 
@@ -346,6 +347,33 @@ export const AdminPage: React.FC = () => {
   const [isFixingPlumbing, setIsFixingPlumbing] = useState(false);
   const [isFixingTractor, setIsFixingTractor] = useState(false);
   const [isAutoFillingPhotos, setIsAutoFillingPhotos] = useState(false);
+  const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
+  const [dedupeScanning, setDedupeScanning] = useState(false);
+  const [dedupeDeleting, setDedupeDeleting] = useState(false);
+  const [dedupeProgress, setDedupeProgress] = useState(0);
+  const [dedupeError, setDedupeError] = useState<string | null>(null);
+  const [dedupeMode, setDedupeMode] = useState<'smart' | 'name' | 'article' | 'strict'>('smart');
+  const [dedupeRawDocs, setDedupeRawDocs] = useState<Array<{
+    id: string;
+    name: string;
+    cleanName: string;
+    article: string;
+    type: string;
+    price: number;
+    score: number;
+    createdAtMs: number;
+    dateLabel: string;
+  }>>([]);
+  const [dedupeReport, setDedupeReport] = useState<{
+    totalScanned: number;
+    autoCount: number;
+    plumbingCount: number;
+    dateBatches: Array<{ date: string; count: number }>;
+    uniqueCount: number;
+    duplicateCount: number;
+    duplicateIds: string[];
+    sampleNames: string[];
+  } | null>(null);
 
   const handleAutoFillAllPhotos = async () => {
     setIsAutoFillingPhotos(true);
@@ -1010,6 +1038,321 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const computeDedupeReport = (
+    rawDocs: Array<{
+      id: string;
+      name: string;
+      cleanName: string;
+      article: string;
+      type: string;
+      price: number;
+      score: number;
+      createdAtMs: number;
+      dateLabel: string;
+    }>,
+    mode: 'smart' | 'name' | 'article' | 'strict'
+  ) => {
+    let autoCount = 0;
+    let plumbingCount = 0;
+    const dateCounts = new Map<string, number>();
+    const groups = new Map<string, typeof rawDocs>();
+    const junkArticles = new Set(['нд', 'нет', 'none', 'null', 'undefined', 'немає', 'нема', 'бн', 'без', 'absent', 'na', '000', '0000']);
+
+    const normalizeTokens = (text: string): string[] =>
+      text
+        .toLowerCase()
+        .replace(/[^a-z0-9а-яіїєґ]+/gi, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter((t) => t.length >= 2);
+
+    const areNamesCompatible = (aNorm: string, bNorm: string): boolean => {
+      if (!aNorm || !bNorm) return false;
+      if (aNorm === bNorm) return true;
+      const tokensA = normalizeTokens(aNorm);
+      const tokensB = normalizeTokens(bNorm);
+      if (tokensA.length === 0 || tokensB.length === 0) return false;
+      // First meaningful word must match so "Пильовик..." never merges with "Пістолет..." or "Патрубок Lanos Нексія" vs "Сенс"
+      if (tokensA[0] !== tokensB[0]) return false;
+      const setA = new Set(tokensA);
+      const setB = new Set(tokensB);
+      let common = 0;
+      setA.forEach((t) => {
+        if (setB.has(t)) common++;
+      });
+      const maxLen = Math.max(setA.size, setB.size);
+      return maxLen > 0 && common / maxLen >= 0.75;
+    };
+
+    if (mode === 'smart') {
+      const parent = rawDocs.map((_, i) => i);
+      const find = (x: number): number => {
+        while (parent[x] !== x) {
+          parent[x] = parent[parent[x]];
+          x = parent[x];
+        }
+        return x;
+      };
+      const union = (a: number, b: number) => {
+        const ra = find(a);
+        const rb = find(b);
+        if (ra !== rb) parent[rb] = ra;
+      };
+
+      const artBuckets = new Map<string, number[]>();
+      const nameMap = new Map<string, number>();
+      const normCleanList: string[] = new Array(rawDocs.length);
+
+      rawDocs.forEach((item, idx) => {
+        if (item.type === 'plumbing') plumbingCount++;
+        else autoCount++;
+        dateCounts.set(item.dateLabel, (dateCounts.get(item.dateLabel) || 0) + 1);
+
+        const normArt = item.article.toLowerCase().replace(/[^a-z0-9а-яіїєґ]/gi, '');
+        const normClean = (item.cleanName || item.name).toLowerCase().replace(/[^a-z0-9а-яіїєґ]+/gi, ' ').trim();
+        normCleanList[idx] = normClean;
+
+        if (normClean.length >= 4) {
+          const nameKey = `${item.type}::${normClean}`;
+          const prev = nameMap.get(nameKey);
+          if (prev !== undefined) union(prev, idx);
+          else nameMap.set(nameKey, idx);
+        }
+
+        if (normArt.length >= 4 && !junkArticles.has(normArt)) {
+          const list = artBuckets.get(normArt) || [];
+          list.push(idx);
+          artBuckets.set(normArt, list);
+        }
+      });
+
+      // Only merge items sharing an article when their category type AND cleaned names strongly match
+      // This prevents distinct variants (e.g. Lanos Nexia vs Sens) that share a factory/OEM article from being deleted.
+      artBuckets.forEach((indices) => {
+        if (indices.length <= 1) return;
+        for (let i = 0; i < indices.length; i++) {
+          for (let j = i + 1; j < indices.length; j++) {
+            const idxA = indices[i];
+            const idxB = indices[j];
+            if (rawDocs[idxA].type === rawDocs[idxB].type && areNamesCompatible(normCleanList[idxA], normCleanList[idxB])) {
+              union(idxA, idxB);
+            }
+          }
+        }
+      });
+
+      rawDocs.forEach((item, idx) => {
+        const rootKey = `root::${find(idx)}`;
+        const list = groups.get(rootKey) || [];
+        list.push(item);
+        groups.set(rootKey, list);
+      });
+    } else {
+      rawDocs.forEach((item) => {
+        if (item.type === 'plumbing') plumbingCount++;
+        else autoCount++;
+
+        dateCounts.set(item.dateLabel, (dateCounts.get(item.dateLabel) || 0) + 1);
+
+        const normArt = item.article.toLowerCase().replace(/[^a-z0-9а-яіїєґ]/gi, '');
+        const hasValidArt = normArt.length >= 3 && !junkArticles.has(normArt);
+        const normClean = (item.cleanName || item.name).toLowerCase().replace(/[^a-z0-9а-яіїєґ]+/gi, ' ').trim();
+        const normRaw = item.name.toLowerCase().replace(/\s+/g, ' ').trim();
+
+        let key = `id::${item.id}`;
+        if (mode === 'strict') {
+          key =
+            normArt.length >= 2
+              ? `art::${normArt}::${item.type}::${normRaw.slice(0, 32)}`
+              : `name::${normRaw}::${item.type}::${item.price}`;
+        } else if (mode === 'article') {
+          key = hasValidArt ? `art::${normArt}` : `id::${item.id}`;
+        } else if (mode === 'name') {
+          key = (normClean || normRaw).length >= 3 ? `name::${normClean || normRaw}` : `id::${item.id}`;
+        }
+
+        const list = groups.get(key) || [];
+        list.push(item);
+        groups.set(key, list);
+      });
+    }
+
+    const duplicateIds: string[] = [];
+    const sampleNames: string[] = [];
+
+    groups.forEach((entries) => {
+      if (entries.length <= 1) return;
+      entries.sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return b.createdAtMs - a.createdAtMs;
+      });
+      const keeper = entries[0];
+      for (let i = 1; i < entries.length; i++) {
+        duplicateIds.push(entries[i].id);
+        if (sampleNames.length < 10) {
+          sampleNames.push(
+            `Залишиться: «${keeper.name}» (${keeper.price} ₴) ➔ Видалиться: «${entries[i].name}» (${entries[i].price} ₴)`
+          );
+        }
+      }
+    });
+
+    const dateBatches = Array.from(dateCounts.entries())
+      .map(([date, count]) => ({ date, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 4);
+
+    setDedupeReport({
+      totalScanned: rawDocs.length,
+      autoCount,
+      plumbingCount,
+      dateBatches,
+      uniqueCount: rawDocs.length - duplicateIds.length,
+      duplicateCount: duplicateIds.length,
+      duplicateIds,
+      sampleNames,
+    });
+  };
+
+  const handleScanDuplicates = async () => {
+    setDedupeModalOpen(true);
+    setDedupeScanning(true);
+    setDedupeDeleting(false);
+    setDedupeProgress(0);
+    setDedupeError(null);
+    setDedupeReport(null);
+    setDedupeMode('smart');
+
+    try {
+      const currentEmail = auth.currentUser?.email?.toLowerCase();
+      if (currentEmail !== 'vajopyrto@gmail.com') {
+        setDedupeError('Для сканування та видалення дублікатів у Firestore увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).');
+        setDedupeScanning(false);
+        return;
+      }
+
+      const snap = await getDocs(collection(db, 'products'));
+      const rawDocs: Array<{
+        id: string;
+        name: string;
+        cleanName: string;
+        article: string;
+        type: string;
+        price: number;
+        score: number;
+        createdAtMs: number;
+        dateLabel: string;
+      }> = [];
+
+      snap.forEach((docSnap) => {
+        const d = docSnap.data() || {};
+        const name = String(d.name || docSnap.id).trim();
+        const type = String(d.type || 'auto').trim().toLowerCase();
+        const { cleanName } = cleanProductNameAndType(name, type);
+        const article = String(d.article || '').trim();
+        const price = Number(d.price || 0);
+
+        const rawImg = String(d.image_url || d.image || '').trim();
+        const hasValidImg =
+          rawImg.length > 0 &&
+          !rawImg.includes('placeholder') &&
+          !rawImg.includes('picsum') &&
+          !rawImg.includes('fallback-');
+
+        let score = 0;
+        if (d.photoApproved === true) score += 10;
+        if (hasValidImg) score += 5;
+        if (Number(d.stock || 0) > 0) score += 2;
+        if (String(d.description || '').trim().length > 15) score += 1;
+        if (article.length > 0) score += 1;
+
+        let createdAtMs = 0;
+        if (typeof d.created_at === 'string') {
+          const t = Date.parse(d.created_at);
+          if (!Number.isNaN(t)) createdAtMs = t;
+        } else if (typeof d.created_at?.seconds === 'number') {
+          createdAtMs = d.created_at.seconds * 1000;
+        } else if (typeof d.createdAt?.seconds === 'number') {
+          createdAtMs = d.createdAt.seconds * 1000;
+        }
+
+        const dateLabel = createdAtMs
+          ? new Date(createdAtMs).toLocaleDateString('uk-UA')
+          : 'Без дати';
+
+        rawDocs.push({
+          id: docSnap.id,
+          name,
+          cleanName,
+          article,
+          type,
+          price,
+          score,
+          createdAtMs,
+          dateLabel,
+        });
+      });
+
+      setDedupeRawDocs(rawDocs);
+      computeDedupeReport(rawDocs, 'smart');
+    } catch (err: any) {
+      const msg = String(err?.code || err?.message || '').toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+        setDedupeError('Зараз перевищено денну квоту Firestore (Free Tier). Перейдіть на Blaze або дочекайтеся скидання ліміту — після цього сканування та видалення дублікатів запрацює в 1 клік.');
+      } else {
+        setDedupeError(err?.message || 'Помилка сканування бази даних.');
+      }
+    } finally {
+      setDedupeScanning(false);
+    }
+  };
+
+  const handleExecuteDeduplication = async () => {
+    if (!dedupeReport || dedupeReport.duplicateIds.length === 0) return;
+    setDedupeDeleting(true);
+    setDedupeProgress(0);
+    setDedupeError(null);
+
+    const ids = dedupeReport.duplicateIds;
+    const CHUNK = 400;
+    let deleted = 0;
+
+    try {
+      for (let i = 0; i < ids.length; i += CHUNK) {
+        const chunk = ids.slice(i, i + CHUNK);
+        const batch = writeBatch(db);
+        chunk.forEach((id) => {
+          batch.delete(doc(db, 'products', id));
+        });
+        await batch.commit();
+        deleted += chunk.length;
+        setDedupeProgress(Math.round((deleted / ids.length) * 100));
+      }
+
+      await invalidateProductsCache();
+      try {
+        localStorage.removeItem('autoplumb_db_products_count_v1');
+        localStorage.removeItem('autoplumb_brands_auto');
+        localStorage.removeItem('autoplumb_brands_plumbing');
+      } catch {}
+
+      const remaining = dedupeReport.uniqueCount;
+      setDedupeModalOpen(false);
+      setDedupeReport(null);
+      await refreshAllData();
+      alert(`Готово! Видалено ${deleted} повторних товарів. У базі залишилось ${remaining} унікальних товарів.`);
+    } catch (err: any) {
+      const msg = String(err?.code || err?.message || '').toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+        setDedupeError(`Видалено ${deleted} з ${ids.length}, після чого спрацювала квота Firestore. Продовжіть після оновлення ліміту.`);
+      } else {
+        setDedupeError(err?.message || 'Помилка під час видалення дублікатів.');
+      }
+    } finally {
+      setDedupeDeleting(false);
+    }
+  };
+
   const handleExportOrders = () => {
     const data = orders.map(o => ({
       ID: o.id,
@@ -1430,7 +1773,7 @@ export const AdminPage: React.FC = () => {
 
             const targetCategory = categoryValue?.toString().trim() || (resolvedType === 'plumbing' && currentCategory === 'Загальне' ? 'Сантехніка' : currentCategory);
             const rawImg = imageValue?.toString()?.trim() || '';
-            const initialImg = rawImg || getCuratedFallback(cleanName, resolvedType, targetCategory);
+            const initialImg = rawImg;
 
             productsToImport.push({
               name: cleanName,
@@ -2199,6 +2542,219 @@ export const AdminPage: React.FC = () => {
 
 
       <AnimatePresence>
+        {dedupeModalOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => !dedupeScanning && !dedupeDeleting && setDedupeModalOpen(false)}
+              className="absolute inset-0 bg-gray-900/60 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ opacity: 0, scale: 0.94, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.94, y: 16 }}
+              className="relative w-full max-w-lg bg-white rounded-[28px] p-6 sm:p-8 shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-lg sm:text-xl font-black text-gray-900">Очищення дублікатів у базі</h3>
+                <button
+                  type="button"
+                  disabled={dedupeScanning || dedupeDeleting}
+                  onClick={() => setDedupeModalOpen(false)}
+                  className="p-2 text-gray-400 hover:text-gray-600 disabled:opacity-40"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              {dedupeScanning ? (
+                <div className="py-10 text-center space-y-3">
+                  <div className="w-10 h-10 border-4 border-amber-500 border-t-transparent rounded-full animate-spin mx-auto" />
+                  <p className="text-sm font-bold text-gray-700">Сканування всіх товарів у Firestore...</p>
+                  <p className="text-xs text-gray-400">Визначаємо однакові артикули та назви, зберігаючи найкращі картки</p>
+                </div>
+              ) : dedupeError ? (
+                <div className="space-y-4">
+                  <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm leading-relaxed">
+                    {dedupeError}
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDedupeModalOpen(false)}
+                      className="px-4 py-2.5 bg-gray-100 text-gray-700 rounded-xl text-xs font-bold hover:bg-gray-200"
+                    >
+                      Закрити
+                    </button>
+                    <a
+                      href="https://console.firebase.google.com/project/gen-lang-client-0044196245/firestore/databases/ai-studio-a1397c94-22c3-43d3-a78f-5805b37e46e3/data?openUpgradeDialog=true"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-4 py-2.5 bg-amber-500 text-white rounded-xl text-xs font-bold hover:bg-amber-600"
+                    >
+                      Firestore Console
+                    </a>
+                  </div>
+                </div>
+              ) : dedupeReport ? (
+                <div className="space-y-4">
+                  {/* Database Breakdown (Auto vs Plumbing + Import dates) */}
+                  <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/80 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-slate-700">
+                      <span>Склад бази:</span>
+                      <span className="tabular-nums">
+                        Авто: {dedupeReport.autoCount.toLocaleString('uk-UA')} · Сантехніка: {dedupeReport.plumbingCount.toLocaleString('uk-UA')}
+                      </span>
+                    </div>
+                    {dedupeReport.dateBatches.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200/60">
+                        {dedupeReport.dateBatches.map(b => (
+                          <span key={b.date} className="px-2 py-0.5 bg-white border border-slate-200 rounded-lg text-[11px] text-slate-600 tabular-nums">
+                            {b.date}: <strong>{b.count.toLocaleString('uk-UA')}</strong>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Mode Selector */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-bold">
+                    <button
+                      type="button"
+                      disabled={dedupeDeleting}
+                      onClick={() => {
+                        setDedupeMode('smart');
+                        computeDedupeReport(dedupeRawDocs, 'smart');
+                      }}
+                      className={`py-2 px-2 rounded-lg transition-all cursor-pointer ${
+                        dedupeMode === 'smart' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                      }`}
+                    >
+                      Розумний
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dedupeDeleting}
+                      onClick={() => {
+                        setDedupeMode('name');
+                        computeDedupeReport(dedupeRawDocs, 'name');
+                      }}
+                      className={`py-2 px-2 rounded-lg transition-all cursor-pointer ${
+                        dedupeMode === 'name' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                      }`}
+                    >
+                      За назвою
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dedupeDeleting}
+                      onClick={() => {
+                        setDedupeMode('article');
+                        computeDedupeReport(dedupeRawDocs, 'article');
+                      }}
+                      className={`py-2 px-2 rounded-lg transition-all cursor-pointer ${
+                        dedupeMode === 'article' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                      }`}
+                    >
+                      За артикулом
+                    </button>
+                    <button
+                      type="button"
+                      disabled={dedupeDeleting}
+                      onClick={() => {
+                        setDedupeMode('strict');
+                        computeDedupeReport(dedupeRawDocs, 'strict');
+                      }}
+                      className={`py-2 px-2 rounded-lg transition-all cursor-pointer ${
+                        dedupeMode === 'strict' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                      }`}
+                    >
+                      Точні (+ціна)
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5 text-center">
+                    <div className="p-3 bg-gray-50 rounded-2xl border border-gray-100">
+                      <div className="text-[11px] font-bold text-gray-400">Всього</div>
+                      <div className="text-lg font-black text-gray-900 tabular-nums">{dedupeReport.totalScanned}</div>
+                    </div>
+                    <div className="p-3 bg-emerald-50 rounded-2xl border border-emerald-100">
+                      <div className="text-[11px] font-bold text-emerald-600">Унікальних</div>
+                      <div className="text-lg font-black text-emerald-700 tabular-nums">{dedupeReport.uniqueCount}</div>
+                    </div>
+                    <div className="p-3 bg-rose-50 rounded-2xl border border-rose-100">
+                      <div className="text-[11px] font-bold text-rose-600">Дублікатів</div>
+                      <div className="text-lg font-black text-rose-700 tabular-nums">{dedupeReport.duplicateCount}</div>
+                    </div>
+                  </div>
+
+                  {dedupeMode === 'article' && (
+                    <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl text-[11px] text-amber-900 font-semibold leading-relaxed">
+                      Увага: режим «За артикулом» об’єднує всі товари з однаковим артикулом, навіть якщо їхні назви різні (наприклад, різні модифікації запчастини). Для безпечного очищення використовуйте «Розумний» або «За назвою».
+                    </div>
+                  )}
+
+                  {dedupeReport.duplicateCount === 0 ? (
+                    <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-2xl text-xs sm:text-sm text-emerald-800 font-semibold text-center leading-relaxed">
+                      Повторних товарів не знайдено — усі {dedupeReport.totalScanned.toLocaleString('uk-UA')} позицій у базі мають різні назви та характеристики (Авто: {dedupeReport.autoCount.toLocaleString('uk-UA')}, Сантехніка: {dedupeReport.plumbingCount.toLocaleString('uk-UA')}).
+                    </div>
+                  ) : (
+                    <>
+                      {dedupeReport.sampleNames.length > 0 && (
+                        <div className="bg-gray-50 border border-gray-100 rounded-2xl p-3.5 space-y-1.5 max-h-48 overflow-y-auto">
+                          <div className="text-[11px] font-bold text-gray-500 uppercase">Приклади пар (Залишиться ➔ Видалиться):</div>
+                          <ul className="text-xs text-gray-700 space-y-1.5 list-disc pl-4">
+                            {dedupeReport.sampleNames.map((n, idx) => (
+                              <li key={idx} className="leading-snug">{n}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {dedupeDeleting && (
+                        <div className="space-y-1.5">
+                          <div className="flex justify-between text-xs font-bold text-gray-600">
+                            <span>Видалення дублікатів...</span>
+                            <span>{dedupeProgress}%</span>
+                          </div>
+                          <div className="h-2 bg-gray-100 rounded-full overflow-hidden">
+                            <div className="h-full bg-rose-500 transition-all" style={{ width: `${dedupeProgress}%` }} />
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  <div className="flex gap-3 pt-1">
+                    <button
+                      type="button"
+                      disabled={dedupeDeleting}
+                      onClick={() => setDedupeModalOpen(false)}
+                      className="flex-1 py-3 bg-gray-100 text-gray-700 rounded-xl font-bold text-xs sm:text-sm hover:bg-gray-200 disabled:opacity-50"
+                    >
+                      Скасувати
+                    </button>
+                    {dedupeReport.duplicateCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={dedupeDeleting}
+                        onClick={handleExecuteDeduplication}
+                        className="flex-1 py-3 bg-rose-600 text-white rounded-xl font-bold text-xs sm:text-sm hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        {dedupeDeleting ? `Видалення ${dedupeProgress}%` : `Видалити ${dedupeReport.duplicateCount} дублів`}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : null}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
         {isConfirmingDeleteAll && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
             <motion.div
@@ -2902,6 +3458,16 @@ export const AdminPage: React.FC = () => {
                 </div>
                 
                 <div className="flex items-center gap-2">
+                  <button 
+                    onClick={handleScanDuplicates}
+                    type="button"
+                    className="flex items-center justify-center space-x-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                    title="Знайти та видалити повторні товари в базі"
+                  >
+                    <Trash2 size={15} />
+                    <span>Видалити дублікати</span>
+                  </button>
+
                   <button 
                     onClick={() => setActiveTab('ai_photos')}
                     className="flex items-center justify-center space-x-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white px-4 py-2.5 rounded-xl font-black transition-all text-xs sm:text-sm shadow-md shadow-orange-500/20 active:scale-95 cursor-pointer"
@@ -4251,6 +4817,8 @@ export const AdminPage: React.FC = () => {
         {activeTab === 'ai_photos' && (
           <AdminAiPhotoStudio
             products={products}
+            preselectedIds={selectedProducts}
+            onClearPreselected={() => setSelectedProducts([])}
             onProductUpdated={(updatedProduct) => {
               setProducts(prev => prev.map(p => p.id === updatedProduct.id ? {
                 ...updatedProduct,
