@@ -7,6 +7,7 @@ interface CartContextType {
   removeItem: (id: string | number) => void;
   updateQuantity: (id: string | number, quantity: number) => void;
   clearCart: () => void;
+  refreshPrices: (prices: Record<string, number>) => void;
   total: number;
 }
 
@@ -52,7 +53,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const total = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
 
   return (
-    <CartContext.Provider value={{ items, addItem, removeItem, updateQuantity, clearCart, total }}>
+    <CartContext.Provider value={{ items, addItem, removeItem, updateQuantity, clearCart, refreshPrices, total }}>
       {children}
     </CartContext.Provider>
   );
