@@ -79,24 +79,6 @@ export const HomePage: React.FC = () => {
     }
 
     try {
-      const { count: dbCount, error: countError } = await supabase
-        .from('products')
-        .select('*', { count: 'exact', head: true });
-
-      if (countError) {
-        setProducts([]);
-        setTotalCount(0);
-        setHasMore(false);
-        setFetchError(
-          countError.message || 'База товарів тимчасово обмежена через денну квоту Firestore.'
-        );
-        setLoading(false);
-        setLoadingMore(false);
-        return;
-      }
-
-      if (dbCount !== null) setTotalCount(dbCount);
-
       let query = supabase.from('products').select('*', { count: 'exact' });
       if (mode) query = query.eq('type', mode);
       if (selectedCategory) query = query.eq('category', selectedCategory);
@@ -140,37 +122,7 @@ export const HomePage: React.FC = () => {
 
       const { data, error, count } = await query;
 
-      if (error || (isInitial && dbCount === 0)) {
-        let rawQuery = supabase.from('products').select('*', { count: 'exact' });
-        if (mode) rawQuery = rawQuery.eq('type', mode);
-        rawQuery = rawQuery.order('stock', { ascending: false });
-        const { data: rawData, error: rawError, count: rawCount } = await rawQuery.range(
-          pageNumber * ITEMS_PER_PAGE,
-          (pageNumber + 1) * ITEMS_PER_PAGE - 1
-        );
-
-        if (rawError) throw rawError;
-
-        if (rawData && rawData.length > 0) {
-          const mapped = rawData.map(item => {
-            const rawImg = item.image_url || item.image || '';
-            const cleanImg = getSanitizedProductImage({ ...item, image: rawImg });
-            return { ...item, image: cleanImg, type: item.type || 'auto' };
-          });
-          if (isInitial) setProducts(mapped as Product[]);
-          else setProducts(prev => [...prev, ...(mapped as Product[])]);
-          setHasMore(rawData.length === ITEMS_PER_PAGE);
-          if (rawCount !== null) setTotalCount(rawCount);
-          return;
-        }
-
-        if (isInitial) {
-          setProducts([]);
-          setTotalCount(0);
-          setHasMore(false);
-        }
-        return;
-      }
+      if (error) throw error;
 
       if (data) {
         const mappedData = data.map(item => {
@@ -186,11 +138,13 @@ export const HomePage: React.FC = () => {
         if (isInitial) setProducts(mappedData);
         else setProducts(prev => [...prev, ...mappedData]);
 
-        setHasMore(data.length === ITEMS_PER_PAGE);
+        setHasMore(count !== null ? (pageNumber + 1) * ITEMS_PER_PAGE < count : data.length === ITEMS_PER_PAGE);
         if (count !== null) setTotalCount(count);
       }
     } catch (error) {
       console.error('Error fetching products:', error);
+      setFetchError((error as { message?: string })?.message || 'Не вдалося завантажити каталог. Спробуйте пізніше.');
+      if (isInitial) { setProducts([]); setTotalCount(0); setHasMore(false); }
     } finally {
       setLoading(false);
       setLoadingMore(false);
@@ -247,15 +201,8 @@ export const HomePage: React.FC = () => {
         } catch {}
       }
     };
-    if (totalCount === 0 && !loading) {
-      setAvailableBrands([]);
-      try {
-        localStorage.removeItem(`autoplumb_brands_v2_${mode}`);
-      } catch {}
-      return;
-    }
     fetchBrands();
-  }, [mode, totalCount, loading]);
+  }, [mode]);
 
   useEffect(() => {
     const handleOpenFilters = () => setIsFilterOpen(true);
