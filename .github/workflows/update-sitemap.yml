@@ -1,4 +1,4 @@
-name: Update product sitemap
+name: Update product catalog and sitemap
 on:
   schedule:
     - cron: '37 8 * * *'
@@ -24,16 +24,16 @@ jobs:
           node-version: '22'
       - name: Test generator
         run: node --test scripts/generate-sitemap.test.mjs
-      - name: Generate public product sitemap
+      - name: Generate public catalog and sitemap
         run: node scripts/generate-sitemap.mjs
-      - name: Publish changed XML only
+      - name: Publish changed public files only
         run: |
-          git add -A -- 'public/sitemap*.xml'
+          git add -A -- 'public/sitemap*.xml' public/catalog-snapshot.json
           if git diff --cached --quiet; then
-            echo 'Sitemap already up to date'
+            echo 'Catalog and sitemap already up to date'
             exit 0
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Update product sitemap'
+          git commit -m 'Update public catalog and sitemap'
           git push origin HEAD:main
