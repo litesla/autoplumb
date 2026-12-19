@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   addDoc,
   setDoc,
@@ -29,6 +30,14 @@ const CATALOG_CACHE_KEY = `products_v1_${firebaseConfig.projectId}`;
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const COUNT_STORAGE_KEY = `products_count_v1_${firebaseConfig.projectId}`;
 const COUNT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+const PUBLIC_CACHE_KEY = `public_catalog_v1_${firebaseConfig.projectId}`;
+const PUBLIC_REFRESH_MS = 15 * 60 * 1000;
+const PRODUCT_DETAIL_TTL_MS = 5 * 60 * 1000;
+let publicCatalog: any[] | null = null;
+let publicCatalogCheckedAt = 0;
+let publicCatalogRequest: Promise<any[] | null> | null = null;
+const liveProductCache = new Map<string, { item: any; checkedAt: number }>();
+const liveProductRequests = new Map<string, Promise<any>>();
 
 const memoryCache = new Map<string, any>();
 
@@ -199,14 +208,14 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function readIdbCatalog(): Promise<{ items: any[]; totalCount: number; updatedAt: number } | null> {
+async function readIdbCatalog(key = CATALOG_CACHE_KEY): Promise<{ items: any[]; totalCount: number; updatedAt: number } | null> {
   const database = await openCacheDb();
   if (!database) return null;
   return new Promise((resolve) => {
     try {
       const tx = database.transaction(IDB_STORE, 'readonly');
       const store = tx.objectStore(IDB_STORE);
-      const req = store.get(CATALOG_CACHE_KEY);
+      const req = store.get(key);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => resolve(null);
     } catch {
@@ -215,14 +224,14 @@ async function readIdbCatalog(): Promise<{ items: any[]; totalCount: number; upd
   });
 }
 
-async function writeIdbCatalog(items: any[]): Promise<void> {
+async function writeIdbCatalog(items: any[], key = CATALOG_CACHE_KEY): Promise<void> {
   const database = await openCacheDb();
   if (!database) return;
   return new Promise((resolve) => {
     try {
       const tx = database.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      store.put({ items, totalCount: items.length, updatedAt: Date.now() }, CATALOG_CACHE_KEY);
+      store.put({ items, totalCount: items.length, updatedAt: Date.now() }, key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -232,6 +241,7 @@ async function writeIdbCatalog(items: any[]): Promise<void> {
 }
 
 export async function invalidateProductsCache(): Promise<void> {
+  liveProductCache.clear();
   memoryProducts = null;
   memoryProductsTimestamp = 0;
   cachedCountValue = null;
@@ -357,6 +367,71 @@ function emitDbChange(table: string, data: any[]) {
   }
 }
 
+// ==================== Shared public catalog ====================
+
+// The daily generator publishes only public listing fields to Netlify. No Firestore
+// collection reads are needed for public listing/filter/sort/search/pagination.
+function useSharedPublicCatalog(): boolean {
+  return typeof window !== 'undefined' &&
+    window.location.hostname === 'autoplamb.netlify.app' &&
+    firebaseConfig.projectId === 'autooo-26b7e' &&
+    !/^\/admin(?:\/|$)/.test(window.location.pathname) &&
+    !hasCustomSupabaseConfig();
+}
+
+async function getPublicCatalog(): Promise<any[] | null> {
+  if (publicCatalogCheckedAt && Date.now() - publicCatalogCheckedAt < PUBLIC_REFRESH_MS) return publicCatalog;
+  if (publicCatalogRequest) return publicCatalogRequest;
+  publicCatalogRequest = (async () => {
+    try {
+      const response = await fetch('/catalog-snapshot.json', { signal: AbortSignal.timeout(20000) });
+      if (!response.ok || !response.headers.get('content-type')?.includes('json')) throw new Error('Catalog snapshot unavailable');
+      const payload = await response.json();
+      if (payload?.version !== 1 || !Array.isArray(payload.items) || !payload.items.length ||
+          payload.items.some((item: any) => !item || typeof item.id !== 'string' || !item.id)) {
+        throw new Error('Invalid catalog snapshot');
+      }
+      publicCatalog = payload.items.map((item: any) => normalizeDoc('products', item.id, item));
+      await writeIdbCatalog(publicCatalog, PUBLIC_CACHE_KEY);
+    } catch {
+      // A failed refresh must not erase real saved products or force every visitor
+      // to read the entire database. Old cache may be shown; checkout checks live prices.
+      const cached = await readIdbCatalog(PUBLIC_CACHE_KEY) || await readIdbCatalog();
+      if (!publicCatalog && cached?.items?.length) publicCatalog = cached.items;
+    } finally {
+      publicCatalogCheckedAt = Date.now();
+      publicCatalogRequest = null;
+    }
+    return publicCatalog;
+  })();
+  return publicCatalogRequest;
+}
+
+/** Read one actual product from Firestore; shared listing snapshots never validate purchases. */
+export async function fetchLiveProduct(productId: string | number, force = false): Promise<any | null> {
+  const id = String(productId);
+  const cached = liveProductCache.get(id);
+  if (!force && cached && Date.now() - cached.checkedAt < PRODUCT_DETAIL_TTL_MS) return cached.item;
+  const pending = liveProductRequests.get(id);
+  if (pending) return pending;
+  const request = (async () => {
+    try {
+      const snap = await getDocFromServer(doc(db, 'products', id));
+      const item = snap.exists() ? normalizeDoc('products', snap.id, snap.data()) : null;
+      if (liveProductCache.size >= 256) liveProductCache.delete(liveProductCache.keys().next().value!);
+      liveProductCache.set(id, { item, checkedAt: Date.now() });
+      return item;
+    } catch (err) {
+      notifyQuotaIfNeeded(err);
+      throw err;
+    } finally {
+      liveProductRequests.delete(id);
+    }
+  })();
+  liveProductRequests.set(id, request);
+  return request;
+}
+
 // ==================== Firestore Loaders ====================
 
 async function getServerProductsCount(): Promise<number> {
@@ -450,6 +525,10 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
     const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
     if (idFilter && filters.length === 1) {
       const targetId = decodeURIComponent(idFilter.rawVal);
+      if (useSharedPublicCatalog()) {
+        const item = await fetchLiveProduct(targetId);
+        return item ? [item] : [];
+      }
       if (memoryProducts) {
         const found = memoryProducts.find((p) => String(p.id) === targetId);
         if (found) return [found];
@@ -1223,8 +1302,13 @@ async function executeFirestoreQuery(
   const isHeadOnly = method === 'HEAD';
   const hasFilters = simpleFilters.length > 0 || orGroups.length > 0;
 
+  const sharedListing = table === 'products' && useSharedPublicCatalog() &&
+    !simpleFilters.some(f => f.col === 'id' && f.op === 'eq');
+  const sharedItems = sharedListing ? await getPublicCatalog() : null;
+
   // Fast server-side count for head:true with no filters on products
   if (table === 'products' && isHeadOnly && !hasFilters) {
+    if (sharedItems) return { data: [], status: 200, totalCount: sharedItems.length, start: 0, end: sharedItems.length - 1, isSingle: false };
     try {
       const totalCount = await getServerProductsCount();
       return { data: [], status: 200, totalCount, start: 0, end: Math.max(0, totalCount - 1), isSingle: false };
@@ -1268,6 +1352,7 @@ async function executeFirestoreQuery(
   const canUseFastProductSlice =
     table === 'products' &&
     !isHeadOnly &&
+    !sharedItems &&
     !memoryProducts &&
     orGroups.length === 0 &&
     reqEnd >= 0 &&
@@ -1282,6 +1367,7 @@ async function executeFirestoreQuery(
     });
 
   let usedFastPath = false;
+  if (sharedItems) { items = [...sharedItems]; usedFastPath = true; }
   if (canUseFastProductSlice) {
     const idbCheck = await readIdbCatalog();
     if (idbCheck && idbCheck.items && idbCheck.items.length > 0) {
@@ -1325,6 +1411,14 @@ async function executeFirestoreQuery(
   }
 
   if (!usedFastPath) {
+    // Never scan all 11k documents on a public cache miss. Basic bounded
+    // Firestore queries above may work until the first snapshot is published.
+    if (sharedListing && !sharedItems) {
+      return {
+        data: { message: 'Каталог оновлюється. Спробуйте трохи пізніше.', code: 'CATALOG_CACHE_UNAVAILABLE' },
+        status: 503, totalCount: 0, start: 0, end: 0, isSingle,
+      };
+    }
     items = [...(await loadTableFromFirestore(table, simpleFilters))];
   }
 
@@ -1493,9 +1587,9 @@ export async function customSupabaseFetch(input: RequestInfo | URL, init?: Reque
     });
   } catch (err) {
     console.error('Database bridge error:', err);
-    return new Response(JSON.stringify([]), {
-      status: 200,
-      headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' },
+    return new Response(JSON.stringify({ message: isQuotaError(err) ? 'Перевищено денну квоту Firestore' : 'Помилка завантаження даних', code: isQuotaError(err) ? 'RESOURCE_EXHAUSTED' : 'FIRESTORE_ERR' }), {
+      status: isQuotaError(err) ? 429 : 503,
+      headers: { 'Content-Type': 'application/json' },
     });
   }
 }
