@@ -19,8 +19,25 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     const express = (await import("express")).default;
-    app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          } else if (filePath.endsWith(".html")) {
+            res.setHeader("Cache-Control", "no-cache");
+          } else {
+            res.setHeader("Cache-Control", "public, max-age=86400");
+          }
+        },
+      })
+    );
+    app.all("/api/*", (_req, res) => {
+      res.status(404).json({ error: "API endpoint not found" });
+    });
+    app.get("*", (_req, res) => {
+      res.setHeader("Cache-Control", "no-cache");
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

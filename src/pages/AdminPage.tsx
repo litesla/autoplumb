@@ -1,20 +1,44 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { LayoutDashboard, Package, ShoppingBag, Settings, Plus, Trash2, Edit, Upload, AlertTriangle, X, Download, CheckSquare, Square, ChevronRight, BookOpen, Sparkles, RotateCw, Wand2, ShieldAlert, ShieldCheck, Bell, Menu, MessageSquare, Camera } from 'lucide-react';
+import { LayoutDashboard, Package, ShoppingBag, Settings, Plus, Trash2, Edit, Upload, AlertTriangle, X, Download, CheckSquare, Square, ChevronRight, BookOpen, Sparkles, RotateCw, Wand2, ShieldAlert, ShieldCheck, Bell, Menu, MessageSquare, Camera, Loader2, Star, AlertCircle, Image as ImageIcon, GitMerge, Lock, MapPin } from 'lucide-react';
 import { Product, Order } from '../lib/utils';
 import { BlogPost } from './BlogPage';
 import { AdminChatTab } from '../components/AdminChatTab';
 import { AdminAiPhotoStudio } from '../components/AdminAiPhotoStudio';
+import { AdminPhotoMaintenanceModal } from '../components/AdminPhotoMaintenanceModal';
 import { QuickPhotoModal } from '../components/QuickPhotoModal';
+import { AdminFirebaseMigrationPanel } from '../components/AdminFirebaseMigrationPanel';
+import { BrandLogo } from '../components/BrandLogo';
+import { isAdminEmail, formatAdminEmailsLabel } from '../config/adminConfig';
 import * as XLSX from 'xlsx';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, AreaChart, Area } from 'recharts';
-import { supabase, invalidateProductsCache } from '../lib/supabaseClient';
-import { auth, db, firebaseConfig, signInWithGoogle, testConnection } from '../lib/firebase';
-import { collection, getDocs, writeBatch, doc } from 'firebase/firestore';
-import { getColumnMapping, ColumnMapping } from '../services/geminiService';
-import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
+import { supabase, invalidateProductsCache, patchCachedProducts } from '../lib/supabaseClient';
+import { auth, db, firebaseConfig, getFirestoreConsoleUrl, signInWithGoogle, testConnection, getAdminAuthHeaders } from '../lib/firebase';
+import { collection, getDocs, writeBatch, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { getColumnMapping, ColumnMapping, detectTypeColumnFromSamples } from '../services/geminiService';
+import { getSanitizedProductImage, getCuratedFallback, pickLeastUsedCuratedFallback, isWatermarkedOrBadPhoto } from '../services/productImageService';
+import { auditProductPhoto } from '../services/aiPhotoAudit';
+import { extractDocumentPhotoArray } from '../services/photoMaintenanceService';
+import {
+  uploadProcessedProductImage,
+  splitProductImageUrls,
+  formatDeduplicatedImageString,
+  classifyImageSource,
+  normalizeImageUrl,
+} from '../services/photoStorageService';
+import {
+  ProductInternalData,
+  loadAllProductInternals,
+  saveProductInternal,
+  saveProductInternalsBatch,
+  deleteProductInternalsBatch,
+  wipeAllProductInternals,
+  sanitizePurchasePrice,
+  sanitizeWarehouseLocation,
+} from '../services/productInternalService';
 
 export function cleanProductNameAndType(name: string, defaultType: string = 'auto') {
   let cleanName = name.trim();
@@ -52,203 +76,407 @@ export function cleanProductNameAndType(name: string, defaultType: string = 'aut
 
 export function processAndConvertImageUrls(value: string): string {
   if (!value) return '';
-  // Split only by commas that are followed by http or data: URL scheme to preserve parameter commas inside CDN images
-  const parts = value.split(/,(?=\s*(?:https?:|data:))/i);
-  const processedParts = parts.map(part => {
-    let clean = part.trim();
-    if (!clean) return '';
-
-    // 1. Google Drive Link:
-    // e.g. https://drive.google.com/file/d/12345/view?usp=sharing
-    // or https://drive.google.com/open?id=12345
-    const gdFileIdMatch = clean.match(/\/file\/d\/([a-zA-Z0-9_-]+)/) || clean.match(/[?&]id=([a-zA-Z0-9_-]+)/);
-    if (clean.includes('drive.google.com') && gdFileIdMatch && gdFileIdMatch[1]) {
-      return `https://drive.google.com/uc?export=view&id=${gdFileIdMatch[1]}`;
-    }
-
-    // 2. Google Images "imgres" link:
-    // e.g. https://www.google.com/imgres?imgurl=https%3A%2F%2Fexample.com%2Fimg.jpg&imgrefurl=...
-    if (clean.includes('google.') && clean.includes('/imgres')) {
-      try {
-        const urlObj = new URL(clean);
-        const imgUrlParam = urlObj.searchParams.get('imgurl');
-        if (imgUrlParam) {
-          return decodeURIComponent(imgUrlParam);
-        }
-      } catch (e) {
-        const regexMatch = clean.match(/[?&]imgurl=([^&]+)/);
-        if (regexMatch && regexMatch[1]) {
-          return decodeURIComponent(regexMatch[1]);
-        }
-      }
-    }
-
-    // 3. Keep other links
-    return clean;
-  });
-
-  return processedParts.filter(Boolean).join(', ');
+  return formatDeduplicatedImageString(value);
 }
 
 export function getFirstImage(value?: string | null): string {
   if (!value) return '';
-  const parts = value.split(/,(?=\s*(?:https?:|data:))/i);
-  return parts[0]?.trim() || '';
+  return splitProductImageUrls(value)[0] || '';
 }
 
 export function splitImages(value?: string | null): string[] {
-  if (!value) return [];
-  return value.split(/,(?=\s*(?:https?:|data:))/i).map(s => s.trim()).filter(Boolean);
+  return splitProductImageUrls(value);
+}
+
+export function scoreHeaderRow(row: any[]): number {
+  if (!row || !Array.isArray(row)) return 0;
+
+  const nonEmptyCells = row
+    .map((cell) => (cell !== undefined && cell !== null ? String(cell).trim() : ''))
+    .filter((s) => s.length > 0);
+  if (nonEmptyCells.length < 2) return 0;
+
+  // Reject prose note rows (e.g., long instructions in a single cell)
+  const avgLen = nonEmptyCells.reduce((acc, s) => acc + s.length, 0) / nonEmptyCells.length;
+  if (avgLen > 45) return 0;
+
+  let score = 0;
+  let matchedName = false;
+  let matchedPrice = false;
+  let matchedPurchase = false;
+  let matchedStock = false;
+  let matchedLocation = false;
+
+  for (const rawCell of nonEmptyCells) {
+    const c = rawCell.toLowerCase();
+    if (c.length > 55) continue;
+
+    if (!matchedName && !/стан\s*назв|статус\s*назв|збіг/i.test(c) && (/seo[- ]?назв|назва|товар|наименование|^name$|^title$/i.test(c))) {
+      score += 12;
+      matchedName = true;
+    } else if (!matchedPrice && !/закуп|собіварт|себестоим/i.test(c) && (/^продаж[аи]?$|ціна\s*продаж|роздріб|ціна|цена|price|вартість/i.test(c))) {
+      score += 12;
+      matchedPrice = true;
+    } else if (!matchedPurchase && (/закуп|собіварт|себестоим|вхідн|purchase|cost\s*price/i.test(c))) {
+      score += 8;
+      matchedPurchase = true;
+    } else if (!matchedStock && (/залиш|остат|кільк|наявн|stock|qty/i.test(c))) {
+      score += 8;
+      matchedStock = true;
+    } else if (!matchedLocation && !/на\s*сайт/i.test(c) && (/^місце$|^место$|місце\s*(на\s*склад|зберіг)|полиц|стелаж|комірк|warehouse|location/i.test(c))) {
+      score += 8;
+      matchedLocation = true;
+    } else if (/розділ|напрям|відділ|секц|авто.*сантех|^тип$|тип\s*товар|категор|підкатегор|category|група/i.test(c)) {
+      score += 4;
+    } else if (/опис|description/i.test(c)) {
+      score += 3;
+    } else if (/бренд|brand|виробник|країна/i.test(c)) {
+      score += 3;
+    } else if (/артикул|article|sku|код/i.test(c)) {
+      score += 3;
+    }
+  }
+
+  return score + nonEmptyCells.length * 0.1;
 }
 
 export function findHeaderRowIndex(rawData: any[][]): number {
   let bestIndex = 0;
   let maxScore = 0;
 
-  for (let i = 0; i < Math.min(rawData.length, 30); i++) {
-    const row = rawData[i];
-    if (!row || !Array.isArray(row)) continue;
-
-    const textColumnCount = row.filter(cell => cell !== undefined && cell !== null && cell.toString().trim().length > 0).length;
-    if (textColumnCount < 3) continue;
-
-    const rowText = row.map(c => c ? c.toString().toLowerCase() : "").join(' ');
-    
-    let score = 0;
-    
-    if (rowText.includes('назва') || rowText.includes('товар') || rowText.includes('наименование') || rowText.includes('name') || rowText.includes('seo')) {
-      score += 10;
-    }
-    if (rowText.includes('ціна') || rowText.includes('цена') || rowText.includes('price') || rowText.includes('вартість') || rowText.includes('грн')) {
-      score += 10;
-    }
-    if (rowText.includes('розділ') || rowText.includes('категор') || rowText.includes('category')) {
-      score += 3;
-    }
-    if (rowText.includes('опис') || rowText.includes('description') || rowText.includes('seo')) {
-      score += 3;
-    }
-    if (rowText.includes('бренд') || rowText.includes('brand') || rowText.includes('виробник') || rowText.includes('країна')) {
-      score += 3;
-    }
-    if (rowText.includes('артикул') || rowText.includes('article') || rowText.includes('код')) {
-      score += 3;
-    }
-
-    score += textColumnCount * 0.1;
-
+  for (let i = 0; i < Math.min(rawData.length, 35); i++) {
+    const score = scoreHeaderRow(rawData[i]);
     if (score > maxScore) {
       maxScore = score;
       bestIndex = i;
-    }
-
-    if (score >= 20) {
-      return i;
     }
   }
 
   return bestIndex;
 }
 
+export function extractBestSheetRows(workbook: XLSX.WorkBook): {
+  sheetName: string;
+  headers: string[];
+  rows: Record<string, any>[];
+  headerRowIndex: number;
+} {
+  let bestResult = {
+    sheetName: workbook.SheetNames[0] || '',
+    headers: [] as string[],
+    rows: [] as Record<string, any>[],
+    headerRowIndex: 0,
+    score: -1,
+  };
+
+  for (const sheetName of workbook.SheetNames) {
+    const ws = workbook.Sheets[sheetName];
+    if (!ws) continue;
+    const rawData = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' }) as any[][];
+    if (!rawData || rawData.length === 0) continue;
+
+    const headerRowIndex = findHeaderRowIndex(rawData);
+    const headerScore = scoreHeaderRow(rawData[headerRowIndex] || []);
+    const headerCells = rawData[headerRowIndex] || [];
+
+    const colEntries: Array<{ colIdx: number; key: string }> = [];
+    const seenCounts = new Map<string, number>();
+
+    headerCells.forEach((cell, colIdx) => {
+      const base = cell !== undefined && cell !== null ? String(cell).trim() : '';
+      if (!base) return;
+      const count = seenCounts.get(base) || 0;
+      seenCounts.set(base, count + 1);
+      colEntries.push({ colIdx, key: count === 0 ? base : `${base}_${count + 1}` });
+    });
+
+    const rows: Record<string, any>[] = [];
+    for (let r = headerRowIndex + 1; r < rawData.length; r++) {
+      const rawRow = rawData[r];
+      if (!rawRow || !Array.isArray(rawRow)) continue;
+      const obj: Record<string, any> = {};
+      let hasAnyValue = false;
+      for (const { colIdx, key } of colEntries) {
+        const val = rawRow[colIdx];
+        if (val !== undefined && val !== null && String(val).trim() !== '') {
+          hasAnyValue = true;
+        }
+        obj[key] = val ?? '';
+      }
+      if (hasAnyValue) rows.push(obj);
+    }
+
+    const totalScore = headerScore * 10 + (rows.length > 0 ? 5 : 0);
+    if (totalScore > bestResult.score) {
+      bestResult = {
+        sheetName,
+        headers: colEntries.map((e) => e.key),
+        rows,
+        headerRowIndex,
+        score: totalScore,
+      };
+    }
+  }
+
+  return {
+    sheetName: bestResult.sheetName,
+    headers: bestResult.headers,
+    rows: bestResult.rows,
+    headerRowIndex: bestResult.headerRowIndex,
+  };
+}
+
+export function parseStockValue(val: unknown): number {
+  if (val === undefined || val === null) return 1;
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return 0;
+    return Math.max(0, Math.floor(val));
+  }
+  const str = String(val).trim();
+  if (!str) return 1;
+  const normalized = str.replace(/\s+/g, '').replace(',', '.');
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) {
+    const match = normalized.match(/-?\d+(?:\.\d+)?/);
+    if (!match) return 0;
+    return Math.max(0, Math.floor(Number(match[0])));
+  }
+  return Math.max(0, Math.floor(parsed));
+}
+
+export function inferProductTypeFromText(
+  name: string,
+  explicitType?: unknown,
+  category?: unknown
+): 'auto' | 'plumbing' {
+  const typeStr = String(explicitType || '').trim().toLowerCase();
+  if (typeStr) {
+    if (typeStr.includes('сантех') || typeStr.includes('plumb') || typeStr.includes('водопост') || typeStr.includes('каналіз')) {
+      return 'plumbing';
+    }
+    if (typeStr.includes('авто') || typeStr.includes('auto') || typeStr.includes('запчастин')) {
+      return 'auto';
+    }
+  }
+
+  const catStr = String(category || '').trim().toLowerCase();
+  if (catStr.includes('сантех') || catStr.includes('каналіз') || catStr.includes('водопровід') || catStr.includes('змішувач') || catStr.includes('сифон') || catStr.includes('мийк')) {
+    return 'plumbing';
+  }
+  if (catStr.includes('авто') || catStr.includes('двигун') || catStr.includes('гальмівн') || catStr.includes('підвіск') || catStr.includes('ходова') || catStr.includes('трактор')) {
+    return 'auto';
+  }
+
+  const lower = String(name || '').toLowerCase();
+
+  // Strong automotive signals checked first (prevents e.g. "гальмівна трубка" from matching "труб")
+  const autoRegex =
+    /гальмівн|тормозн|запалюван|коробк[аи]\s*передач|двигун|підшипник|амортизат|сальник|карбюрат|радіатор|автомобільн|трактор|бензонасос|маслонасос|ваз\b|заз\b|таврія|славута|ланос|lanos|geely|камаз|газ-|зіл\b|мтз|юмз|daewoo|chevrolet|renault|opel|volkswagen|ford|toyota|hyundai|kia|skoda|bmw|mercedes|audi|nissan|honda|mazda|mitsubishi|жигул|москвич|уаз|волга|сенс|sens|nexia|лачет/i;
+  if (autoRegex.test(lower)) {
+    return 'auto';
+  }
+
+  // Plumbing / water / sewage / sink / pump signals
+  const plumbingRegex =
+    /сантехн|каналізац|кухонн\w*\s+мийк|мийк[аиуі]|умивальн|раковин|унітаз|змішувач|сифон|зливн|водопровід|поліпропілен|металопласт|\bппр\b|фітинг|муфта|трійник|коліно\s+\d|кран\s+(?:кульов|водопровід|для\s+води)|душов|лійк[аи]|підводк[аи]\s+для\s+води|бойлер|рушникосуш|шнек\s+насос|глибинн\w*\s+насос|свердловин|труба\s+\d+\s*мм/i;
+  if (plumbingRegex.test(lower)) {
+    return 'plumbing';
+  }
+
+  return 'auto';
+}
+
+const UploaderThumb: React.FC<{
+  url: string;
+  index: number;
+  onRemove: () => void;
+  onSetPrimary?: () => void;
+}> = ({ url, index, onRemove, onSetPrimary }) => {
+  const thumbImgRef = useRef<HTMLImageElement>(null);
+  const [isLoading, setIsLoading] = useState(Boolean(url && !url.startsWith('data:')));
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+    const alreadyLoaded = Boolean(thumbImgRef.current?.complete && thumbImgRef.current.naturalWidth > 0);
+    setIsLoading(Boolean(url && !url.startsWith('data:') && !alreadyLoaded));
+  }, [url]);
+
+  return (
+    <div
+      className={`relative aspect-square rounded-xl bg-white dark:bg-zinc-900 border overflow-hidden group ${
+        index === 0 ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-gray-200 dark:border-zinc-800'
+      }`}
+    >
+      {isLoading && (
+        <div className="absolute inset-0 flex items-center justify-center bg-gray-100/80 dark:bg-zinc-900/80 z-[1]">
+          <Loader2 size={14} className="animate-spin text-blue-500" />
+        </div>
+      )}
+      {hasError ? (
+        <div className="w-full h-full flex flex-col items-center justify-center text-rose-400 p-1 text-center">
+          <AlertCircle size={14} />
+          <span className="text-[8px] font-bold leading-tight mt-0.5">Бите фото</span>
+        </div>
+      ) : (
+        <img
+          ref={thumbImgRef}
+          src={url}
+          alt={`Uploaded preview ${index + 1}`}
+          className="w-full h-full object-cover"
+          referrerPolicy="no-referrer"
+          onLoad={() => setIsLoading(false)}
+          onError={() => {
+            setIsLoading(false);
+            setHasError(true);
+          }}
+        />
+      )}
+
+      {/* Badge representing position */}
+      <div className="absolute bottom-1 left-1.5 bg-black/65 text-[9px] text-white px-1.5 py-0.5 rounded-full font-black">
+        #{index + 1}
+      </div>
+
+      {/* Promote to primary (#1) */}
+      {index > 0 && onSetPrimary && (
+        <button
+          type="button"
+          onClick={onSetPrimary}
+          className="absolute top-1 left-1 bg-blue-600 hover:bg-blue-700 text-white p-1 rounded-lg active:scale-90 transition-all cursor-pointer shadow-md"
+          title="Зробити головним фото"
+        >
+          <Star size={11} />
+        </button>
+      )}
+
+      {/* Individual quick remove button */}
+      <button
+        type="button"
+        onClick={onRemove}
+        className="absolute top-1 right-1 bg-red-600 hover:bg-red-700 text-white p-1 rounded-lg active:scale-90 transition-all cursor-pointer shadow-md"
+        title="Видалити це фото"
+      >
+        <X size={12} />
+      </button>
+    </div>
+  );
+};
+
 interface MultiImageUploaderProps {
   imagesString: string;
   onChange: (newVal: string) => void;
+  productId?: string | number;
   label?: string;
 }
 
-const MultiImageUploader: React.FC<MultiImageUploaderProps> = ({ imagesString, onChange, label }) => {
-  const [compressing, setCompressing] = useState(false);
+const MultiImageUploader: React.FC<MultiImageUploaderProps> = ({
+  imagesString,
+  onChange,
+  productId,
+  label,
+}) => {
+  const [uploadStage, setUploadStage] = useState<'compressing' | 'uploading' | 'optimizing' | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
 
   const images = splitImages(imagesString);
-
-  const compressAndConvertImage = (file: File): Promise<string> => {
-    return new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          const canvas = document.createElement('canvas');
-          let width = img.width;
-          let height = img.height;
-          const maxDim = 800; // Optimal size for database storage and snappy mobile loads
-          if (width > maxDim || height > maxDim) {
-            if (width > height) {
-              height = Math.round((height * maxDim) / width);
-              width = maxDim;
-            } else {
-              width = Math.round((width * maxDim) / height);
-              height = maxDim;
-            }
-          }
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(img, 0, 0, width, height);
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.72); // Efficient Web Quality
-            resolve(dataUrl);
-          } else {
-            resolve(e.target?.result as string || '');
-          }
-        };
-        img.src = e.target?.result as string;
-      };
-      reader.readAsDataURL(file);
-    });
-  };
+  const isUploading = uploadStage !== null;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
-    setCompressing(true);
+    const pFiles = Array.from(e.target.files);
+    e.target.value = '';
+
+    setUploadError(null);
+    setUploadStatus(null);
+    setUploadStage('compressing');
     try {
-      const pFiles = Array.from(e.target.files);
       const convertedList: string[] = [];
+      let storageCount = 0;
       for (const file of pFiles) {
-        const compressedB64 = await compressAndConvertImage(file);
-        if (compressedB64) {
-          convertedList.push(compressedB64);
-        }
+        const res = await uploadProcessedProductImage(file, productId, (stage) => {
+          setUploadStage(stage);
+        });
+        convertedList.push(res.url);
+        if (res.source === 'firebase-storage') storageCount++;
       }
-      
-      const updatedImages = [...images, ...convertedList];
-      onChange(updatedImages.join(', '));
-    } catch (err) {
-      console.error('File conversion error:', err);
+
+      const updatedString = formatDeduplicatedImageString([...images, ...convertedList]);
+      onChange(updatedString);
+      setUploadStatus(
+        storageCount > 0
+          ? `Завантажено у Firebase Storage (${storageCount} файл${storageCount > 1 ? 'и' : ''})`
+          : `Оптимізовано для швидкого показу (${convertedList.length} фото)`
+      );
+    } catch (err: any) {
+      console.error('File conversion/upload error:', err);
+      setUploadError(err?.message || 'Помилка обробки або завантаження файлу.');
     } finally {
-      setCompressing(false);
-      // Reset input value so same file can be tapped again
-      e.target.value = '';
+      setUploadStage(null);
     }
   };
 
   const handleRemoveImage = (indexToRemove: number) => {
     const updated = images.filter((_, idx) => idx !== indexToRemove);
-    onChange(updated.join(', '));
+    onChange(formatDeduplicatedImageString(updated));
   };
+
+  const handleSetPrimary = (idx: number) => {
+    if (idx <= 0 || idx >= images.length) return;
+    const target = images[idx];
+    const reordered = [target, ...images.filter((_, i) => i !== idx)];
+    onChange(formatDeduplicatedImageString(reordered));
+  };
+
+  const stageLabel =
+    uploadStage === 'compressing'
+      ? 'Оптимізація фото...'
+      : uploadStage === 'uploading'
+      ? 'Завантаження у Firebase Storage...'
+      : 'Підготовка Web-формату...';
 
   return (
     <div className="space-y-3 font-sans">
       {label && <label className="text-xs sm:text-sm font-black text-gray-700 dark:text-gray-300">{label}</label>}
-      
-      {/* Upload trigger zone optimized for mobile touch state */}
+
+      {uploadError && (
+        <div className="flex items-start gap-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold px-3 py-2 rounded-xl">
+          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+          <span>{uploadError}</span>
+        </div>
+      )}
+
+      {uploadStatus && !uploadError && (
+        <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 px-3 py-1.5 rounded-xl">
+          {uploadStatus}
+        </div>
+      )}
+
+      {/* Upload trigger zone */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
-        <label className="flex-1 flex flex-col items-center justify-center border-2 border-dashed border-gray-200 dark:border-gray-700 hover:border-blue-500 dark:hover:border-blue-400 bg-gray-50/50 dark:bg-zinc-800/40 rounded-2xl p-4 sm:p-5 text-center cursor-pointer transition-all hover:bg-white dark:hover:bg-zinc-800 active:scale-[0.98]">
-          <input 
-            type="file" 
-            accept="image/*" 
-            multiple 
-            onChange={handleFileChange} 
-            className="hidden" 
+        <label
+          className={`flex-1 flex flex-col items-center justify-center border-2 border-dashed border-gray-200 dark:border-gray-700 hover:border-blue-500 dark:hover:border-blue-400 bg-gray-50/50 dark:bg-zinc-800/40 rounded-2xl p-4 sm:p-5 text-center cursor-pointer transition-all hover:bg-white dark:hover:bg-zinc-800 active:scale-[0.98] ${
+            isUploading ? 'opacity-65 pointer-events-none' : ''
+          }`}
+        >
+          <input
+            type="file"
+            accept="image/*"
+            multiple
+            disabled={isUploading}
+            onChange={handleFileChange}
+            className="hidden"
           />
           <div className="space-y-1">
             <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 mb-2">
-              <Upload size={20} className={compressing ? 'animate-bounce' : ''} />
+              {isUploading ? <Loader2 size={20} className="animate-spin" /> : <Upload size={20} />}
             </div>
             <p className="text-xs sm:text-sm font-black text-gray-800 dark:text-zinc-200">
-              {compressing ? 'Опрацювання фото...' : 'Додати фото з телефону / камери'}
+              {isUploading ? stageLabel : 'Додати фото з телефону / камери'}
             </p>
             <p className="text-[10px] text-gray-400 dark:text-zinc-500 font-bold uppercase tracking-wider">
-              Можна вибрати декілька зображень
+              Авто-стиснення, видалення дублів та хмарне сховище
             </p>
           </div>
         </label>
@@ -258,53 +486,148 @@ const MultiImageUploader: React.FC<MultiImageUploaderProps> = ({ imagesString, o
       {images.length > 0 && (
         <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 gap-2 sm:gap-3 p-3 bg-gray-50 dark:bg-zinc-950/60 rounded-2xl border border-gray-100 dark:border-zinc-800/80">
           {images.map((url, idx) => (
-            <div key={idx} className="relative aspect-square rounded-xl bg-white dark:bg-zinc-900 border border-gray-150 dark:border-zinc-800 overflow-hidden group">
-              <img 
-                src={url} 
-                alt={`Uploaded preview ${idx + 1}`} 
-                className="w-full h-full object-cover" 
-                referrerPolicy="no-referrer"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = 'https://via.placeholder.com/150?text=Error';
-                }}
-              />
-              
-              {/* Badge representing position */}
-              <div className="absolute bottom-1 left-1.5 bg-black/60 text-[9px] text-white px-1.5 py-0.5 rounded-full font-black">
-                #{idx + 1}
-              </div>
-
-              {/* Individual quick remove button */}
-              <button
-                type="button"
-                onClick={() => handleRemoveImage(idx)}
-                className="absolute top-1 right-1 bg-red-600 hover:bg-red-700 text-white p-1 rounded-lg active:scale-90 transition-all cursor-pointer shadow-md"
-                title="Видалити це фото"
-              >
-                <X size={12} />
-              </button>
-            </div>
+            <UploaderThumb
+              key={`${url.slice(0, 28)}-${idx}`}
+              url={url}
+              index={idx}
+              onRemove={() => handleRemoveImage(idx)}
+              onSetPrimary={idx > 0 ? () => handleSetPrimary(idx) : undefined}
+            />
           ))}
         </div>
       )}
 
-      {/* Manual text input for power-users to paste links quickly */}
+      {/* Manual text input */}
       <div className="space-y-1">
         <details className="text-gray-400 text-[10px]">
           <summary className="cursor-pointer font-bold select-none hover:text-gray-600 dark:hover:text-gray-200 transition-colors">
             Розширене керування або вставити посилання вручну
           </summary>
           <div className="mt-2 space-y-1">
-            <textarea 
+            <textarea
               value={imagesString}
-              onChange={e => onChange(e.target.value)}
+              onChange={(e) => onChange(e.target.value)}
+              onBlur={(e) => onChange(formatDeduplicatedImageString(e.target.value))}
               className="w-full bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 font-mono text-[9px] text-gray-500 h-16 resize-none leading-relaxed"
-              placeholder="https://img1.jpg, https://img2.jpg ..."
+              placeholder="https://img1.jpg, /images/example.jpg ..."
             />
           </div>
         </details>
       </div>
+    </div>
+  );
+};
 
+interface ProductImagePreviewProps {
+  product: {
+    id?: string | number;
+    name?: string;
+    category?: string;
+    type?: string;
+    image?: string;
+  };
+  onAssignAutoFallback?: (fallbackUrl: string) => void;
+}
+
+const ProductImagePreview: React.FC<ProductImagePreviewProps> = ({ product, onAssignAutoFallback }) => {
+  const images = splitImages(product.image);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [product.id, images.length]);
+
+  const safeIdx = activeIndex < images.length ? activeIndex : 0;
+  const activeCustomUrl = images[safeIdx] || '';
+  const fallbackUrl = getCuratedFallback(product.name || '', product.type || 'auto', product.category || '', product.id || '');
+  const displayUrl = activeCustomUrl || fallbackUrl;
+  const isUsingAutoFallback = !activeCustomUrl;
+  const sourceType = activeCustomUrl ? classifyImageSource(activeCustomUrl) : 'none';
+
+  const previewImgRef = useRef<HTMLImageElement>(null);
+  const [isLoading, setIsLoading] = useState(Boolean(displayUrl && !displayUrl.startsWith('data:')));
+  const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+    const alreadyLoaded = Boolean(previewImgRef.current?.complete && previewImgRef.current.naturalWidth > 0);
+    setIsLoading(Boolean(displayUrl && !displayUrl.startsWith('data:') && !alreadyLoaded));
+  }, [displayUrl]);
+
+  const sourceBadge =
+    sourceType === 'storage'
+      ? { label: 'Firebase Storage', cls: 'bg-emerald-100 text-emerald-700' }
+      : sourceType === 'local'
+      ? { label: 'Студійне сховище', cls: 'bg-indigo-100 text-indigo-700' }
+      : sourceType === 'inline'
+      ? { label: 'Стиснене Web-фото', cls: 'bg-blue-100 text-blue-700' }
+      : sourceType === 'external'
+      ? { label: 'Зовнішній URL', cls: 'bg-slate-100 text-slate-700' }
+      : { label: 'Авто-підбір (порожньо в базі)', cls: 'bg-amber-100 text-amber-800' };
+
+  return (
+    <div className="bg-white dark:bg-gray-900 rounded-2xl overflow-hidden shadow-inner border border-gray-200 dark:border-gray-700 p-3 space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${sourceBadge.cls}`}>
+          {sourceBadge.label}
+        </span>
+        {isUsingAutoFallback && onAssignAutoFallback && fallbackUrl && (
+          <button
+            type="button"
+            onClick={() => onAssignAutoFallback(fallbackUrl)}
+            className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer"
+          >
+            Закріпити в картці
+          </button>
+        )}
+      </div>
+
+      <div className="relative aspect-square bg-gray-50 dark:bg-gray-950 rounded-xl overflow-hidden flex items-center justify-center border border-gray-100 dark:border-gray-800">
+        {isLoading && (
+          <div className="absolute inset-0 bg-white/80 dark:bg-gray-950/80 flex flex-col items-center justify-center z-10 text-blue-600">
+            <Loader2 size={24} className="animate-spin" />
+            <span className="text-[10px] font-bold mt-1">Завантаження фото...</span>
+          </div>
+        )}
+        {displayUrl && !hasError ? (
+          <img
+            ref={previewImgRef}
+            src={displayUrl}
+            alt={product.name || 'Preview'}
+            className="w-full h-full object-contain"
+            referrerPolicy="no-referrer"
+            onLoad={() => setIsLoading(false)}
+            onError={() => {
+              setIsLoading(false);
+              setHasError(true);
+            }}
+          />
+        ) : (
+          <div className="text-center py-8 px-4 space-y-1.5 text-rose-500">
+            <AlertCircle size={28} className="mx-auto opacity-80" />
+            <p className="text-xs font-bold">
+              {hasError ? 'Не вдалося завантажити фото за посиланням' : 'Немає зображення'}
+            </p>
+          </div>
+        )}
+      </div>
+
+      {images.length > 1 && (
+        <div className="flex flex-wrap gap-1.5">
+          {images.map((url, i) => (
+            <button
+              key={`${url.slice(0, 24)}-${i}`}
+              type="button"
+              onClick={() => setActiveIndex(i)}
+              className={`w-10 h-10 rounded-lg bg-gray-100 overflow-hidden border flex-shrink-0 transition-all cursor-pointer ${
+                i === safeIdx ? 'border-blue-600 ring-2 ring-blue-500/30' : 'border-gray-200 opacity-75 hover:opacity-100'
+              }`}
+            >
+              <img src={url} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };
@@ -347,7 +670,10 @@ export const AdminPage: React.FC = () => {
   const [isFixingPlumbing, setIsFixingPlumbing] = useState(false);
   const [isFixingTractor, setIsFixingTractor] = useState(false);
   const [isAutoFillingPhotos, setIsAutoFillingPhotos] = useState(false);
+  const [isSavingProduct, setIsSavingProduct] = useState(false);
+  const [productSaveError, setProductSaveError] = useState<string | null>(null);
   const [dedupeModalOpen, setDedupeModalOpen] = useState(false);
+  const [photoMaintenanceOpen, setPhotoMaintenanceOpen] = useState(false);
   const [dedupeScanning, setDedupeScanning] = useState(false);
   const [dedupeDeleting, setDedupeDeleting] = useState(false);
   const [dedupeProgress, setDedupeProgress] = useState(0);
@@ -375,31 +701,198 @@ export const AdminPage: React.FC = () => {
     sampleNames: string[];
   } | null>(null);
 
+  const openEditProduct = (p: Product) => {
+    setProductSaveError(null);
+    const rawFromDb = ((p as any).raw_image_url ?? p.image_url ?? '').trim();
+    const internal = productInternals[String(p.id)];
+    setEditingInternal({
+      purchase_price: internal?.purchase_price !== null && internal?.purchase_price !== undefined ? String(internal.purchase_price) : '',
+      warehouse_location: internal?.warehouse_location || '',
+    });
+    setEditingProduct({
+      ...p,
+      image: rawFromDb,
+    });
+  };
+
   const handleAutoFillAllPhotos = async () => {
     setIsAutoFillingPhotos(true);
     try {
-      const targetItems = products.filter(p => {
-        const raw = (p.image || (p as any).image_url || '').trim();
-        return !raw || raw.includes('placeholder') || raw.includes('picsum');
+      const fbEmail = auth.currentUser?.email?.toLowerCase() || '';
+      if (!auth.currentUser || !auth.currentUser.emailVerified || !isAdminEmail(fbEmail)) {
+        await signInWithGoogle();
+        const nextEmail = auth.currentUser?.email?.toLowerCase() || '';
+        if (!auth.currentUser?.emailVerified || !isAdminEmail(nextEmail)) {
+          alert(`Для запису фото у Firestore увійдіть через Google-акаунт адміністратора (${formatAdminEmailsLabel()}).`);
+          return;
+        }
+      }
+
+      await invalidateProductsCache();
+      const { data: fullCatalog, error: loadErr } = await supabase.from('products').select('*');
+      const catalogItems: any[] = Array.isArray(fullCatalog) && fullCatalog.length > 0 && !loadErr ? fullCatalog : products;
+
+      let approvedSet = new Set<string>();
+      try {
+        const saved = localStorage.getItem('autoplumb_approved_photos');
+        if (saved) approvedSet = new Set(JSON.parse(saved));
+      } catch {}
+
+      const urlFrequencyMap = new Map<string, number>();
+      catalogItems.forEach((p) => {
+        const raw = ((p as any).raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+        const firstToken = splitProductImageUrls(raw)[0] || raw;
+        const normalized = normalizeImageUrl(firstToken);
+        if (normalized) {
+          urlFrequencyMap.set(normalized, (urlFrequencyMap.get(normalized) || 0) + 1);
+        }
       });
 
+      const suggestionRotationMap = new Map(urlFrequencyMap);
+      const targetItems: Array<{ product: any; forceReplace: boolean; targetUrl?: string }> = [];
+
+      for (const p of catalogItems) {
+        const rawUrl = ((p as any).raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+        const audit = auditProductPhoto(
+          {
+            id: String(p.id),
+            name: p.name || '',
+            category: p.category || '',
+            brand: p.brand || '',
+            article: p.article || '',
+            type: p.type === 'plumbing' ? 'plumbing' : 'auto',
+            image_url: rawUrl,
+            specs: p.specs,
+          },
+          urlFrequencyMap,
+          approvedSet,
+          suggestionRotationMap
+        );
+        const arrayAnalysis = extractDocumentPhotoArray(p);
+
+        if (audit.issue.type !== 'good') {
+          targetItems.push({ product: p, forceReplace: true });
+        } else if (arrayAnalysis.hasInternalDuplicates) {
+          targetItems.push({
+            product: p,
+            forceReplace: false,
+            targetUrl: arrayAnalysis.canonicalString || audit.currentImageUrl,
+          });
+        }
+      }
+
       if (targetItems.length === 0) {
-        alert('Усі ' + products.length + ' товарів у каталозі вже мають призначені якісні фотографії!');
-        setIsAutoFillingPhotos(false);
+        alert('Усі ' + catalogItems.length + ' товарів у каталозі вже мають чисті та актуальні фотографії!');
         return;
       }
 
-      let successCount = 0;
-      for (const p of targetItems) {
-        const clean = getCuratedFallback(p.name, p.type, p.category, p.id);
-        const { error } = await supabase
-          .from('products')
-          .update({ image: clean, image_url: clean })
-          .eq('id', p.id);
-        if (!error) successCount++;
+      const usageMap = new Map<string, number>(urlFrequencyMap);
+      for (const { product: p, forceReplace } of targetItems) {
+        if (!forceReplace) continue;
+        const raw = ((p as any).raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+        const firstToken = splitProductImageUrls(raw)[0] || raw;
+        const normalized = normalizeImageUrl(firstToken);
+        if (normalized) {
+          usageMap.set(normalized, Math.max(0, (usageMap.get(normalized) || 0) - 1));
+        }
       }
 
-      alert(`Успішно додано точні фото деталі для ${successCount} товарів!`);
+      const nowIso = new Date().toISOString();
+      const cachePatches = new Map<string, Record<string, any>>();
+      let successCount = 0;
+      let skippedCount = 0;
+      let quotaStopped = false;
+      const BATCH_LIMIT = 100;
+
+      for (let i = 0; i < targetItems.length; i += BATCH_LIMIT) {
+        if (quotaStopped) break;
+        const chunk = targetItems.slice(i, i + BATCH_LIMIT);
+        const batch = writeBatch(db);
+        const pending: Array<{ id: string; payload: Record<string, any> }> = [];
+
+        for (const item of chunk) {
+          const p = item.product;
+          const clean = item.forceReplace
+            ? pickLeastUsedCuratedFallback(p.name, p.type, p.category, p.id, usageMap)
+            : (item.targetUrl || pickLeastUsedCuratedFallback(p.name, p.type, p.category, p.id, usageMap));
+          const cleanArray = splitProductImageUrls(clean);
+          const cleanJoined = formatDeduplicatedImageString(cleanArray);
+
+          const numPrice = Number(p.price);
+          const safeName = (typeof p.name === 'string' && p.name.trim() ? p.name.trim() : `Товар ${String(p.id).slice(0, 40)}`).slice(0, 195);
+          let parsedSpecs: Record<string, any> = {};
+          if (p.specs && typeof p.specs === 'object') {
+            parsedSpecs = { ...p.specs };
+          } else if (typeof p.specs === 'string' && p.specs.trim()) {
+            try {
+              const obj = JSON.parse(p.specs);
+              parsedSpecs = obj && typeof obj === 'object' ? obj : { raw: p.specs };
+            } catch {
+              parsedSpecs = { raw: p.specs };
+            }
+          }
+          const payload: Record<string, any> = {
+            image: cleanJoined,
+            image_url: cleanJoined,
+            images: cleanArray,
+            name: safeName,
+            price: Number.isFinite(numPrice) && numPrice >= 0 ? numPrice : 0,
+            type: p.type === 'plumbing' ? 'plumbing' : 'auto',
+            brand: typeof p.brand === 'string' ? p.brand.trim().slice(0, 95) : '',
+            category: typeof p.category === 'string' ? p.category.trim().slice(0, 95) : '',
+            specs: JSON.stringify({
+              ...parsedSpecs,
+              photoApproved: true,
+              photoApprovedAt: nowIso,
+            }),
+            updated_at: serverTimestamp(),
+          };
+          batch.update(doc(db, 'products', String(p.id)), payload);
+          pending.push({ id: String(p.id), payload });
+        }
+
+        try {
+          await batch.commit();
+          pending.forEach(({ id, payload }) => {
+            cachePatches.set(id, { ...payload, updated_at: nowIso });
+          });
+          successCount += pending.length;
+        } catch (batchErr: any) {
+          const batchErrStr = String(batchErr?.code || batchErr?.message || '').toLowerCase();
+          if (batchErrStr.includes('resource-exhausted') || batchErrStr.includes('quota')) {
+            quotaStopped = true;
+            break;
+          }
+          for (const entry of pending) {
+            try {
+              await updateDoc(doc(db, 'products', entry.id), entry.payload);
+              cachePatches.set(entry.id, { ...entry.payload, updated_at: nowIso });
+              successCount++;
+            } catch (singleErr: any) {
+              const singleErrStr = String(singleErr?.code || singleErr?.message || '').toLowerCase();
+              if (singleErrStr.includes('resource-exhausted') || singleErrStr.includes('quota')) {
+                quotaStopped = true;
+                break;
+              }
+              skippedCount++;
+            }
+          }
+        }
+      }
+
+      if (cachePatches.size > 0) {
+        await patchCachedProducts(cachePatches);
+      }
+
+      if (quotaStopped) {
+        alert(`Збережено ${successCount} з ${targetItems.length} товарів — досягнуто денний ліміт записів Firestore (Quota). Продовжіть після скидання квоти.`);
+      } else {
+        alert(
+          skippedCount > 0
+            ? `Оновлено ${successCount} з ${targetItems.length} товарів (${skippedCount} пропущено).`
+            : `Успішно виправлено та очищено фотографії для всіх ${successCount} проблемних товарів у каталозі!`
+        );
+      }
       await refreshAllData();
     } catch (err: any) {
       console.error('Auto-fill photos error:', err);
@@ -557,6 +1050,10 @@ export const AdminPage: React.FC = () => {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [pendingImportData, setPendingImportData] = useState<any[] | null>(null);
   const [pendingProductsToImport, setPendingProductsToImport] = useState<any[]>([]);
+  const [importDedupeSkipped, setImportDedupeSkipped] = useState(0);
+  const [wipeBeforeImport, setWipeBeforeImport] = useState(false);
+  const [skipExistingInDb, setSkipExistingInDb] = useState(true);
+  const [catalogBanner, setCatalogBanner] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [detectedMapping, setDetectedMapping] = useState<ColumnMapping | null>(null);
   const [customDbUrl, setCustomDbUrl] = useState(localStorage.getItem('supabase_url') || '');
   const [customDbKey, setCustomDbKey] = useState(localStorage.getItem('supabase_key') || '');
@@ -578,9 +1075,16 @@ export const AdminPage: React.FC = () => {
     alert('Скинуто до системних налаштувань. Перезавантажую...');
     window.location.reload();
   };
+  const [productInternals, setProductInternals] = useState<Record<string, ProductInternalData>>({});
+  const [editingInternal, setEditingInternal] = useState<{ purchase_price: string; warehouse_location: string }>({
+    purchase_price: '',
+    warehouse_location: '',
+  });
   const [newProduct, setNewProduct] = useState({
     name: '',
     price: 0,
+    purchase_price: '',
+    warehouse_location: '',
     category: '',
     description: '',
     image: '',
@@ -616,6 +1120,17 @@ export const AdminPage: React.FC = () => {
       navigate('/auth');
     }
   }, [isAdmin, loading, navigate]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (fbUser) {
+        const internals = await loadAllProductInternals();
+        setProductInternals(internals);
+      }
+    });
+    return () => unsubscribe();
+  }, [isAdmin]);
 
   const [settings, setSettings] = useState({
     supportEmail: 'support@autoplumb.ua',
@@ -724,6 +1239,9 @@ export const AdminPage: React.FC = () => {
 
       fetchSettings();
       fetchHeroContent();
+      loadAllProductInternals()
+        .then((internals) => setProductInternals(internals))
+        .catch(() => {});
     } catch (err: any) {
       console.error('Error refreshing admin data:', err);
       setFetchError(err.message || 'Помилка підключення до Supabase');
@@ -738,17 +1256,17 @@ export const AdminPage: React.FC = () => {
 
   const seedInitialData = async () => {
     const initialProducts = [
-      { name: 'Giggle Coin', price: 1200, category: 'Аксесуари', description: 'Стильний аксесуар для вашого авто.', image: 'https://images.unsplash.com/photo-1511919884226-fd3cad34687c?auto=format&fit=crop&q=80&w=400', stock: 10, type: 'auto', brand: 'AutoStyle', specs: '{"Матеріал": "Метал", "Колір": "Золото"}' },
-      { name: 'Акумулятор Bosch S4 74Ah', price: 4199, category: 'Електроніка', description: 'Надійний акумулятор для будь-яких умов.', image: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&q=80&w=400', stock: 5, type: 'auto', brand: 'Bosch', specs: '{"Ємність": "74Ah", "Пусковий струм": "680A"}' },
-      { name: 'Емблема BMW Original', price: 899, category: 'Декор', description: 'Оригінальна емблема для вашого BMW.', image: 'https://images.unsplash.com/photo-1555215695-3004980ad54e?auto=format&fit=crop&q=80&w=400', stock: 20, type: 'auto', brand: 'BMW', specs: '{"Діаметр": "82мм"}' },
-      { name: 'Емблема Mercedes-Benz', price: 1299, category: 'Декор', description: 'Класична зірка Mercedes.', image: 'https://images.unsplash.com/photo-1618843479313-40f8afb4b4d8?auto=format&fit=crop&q=80&w=400', stock: 15, type: 'auto', brand: 'Mercedes', specs: '{"Тип": "Капотна"}' },
-      { name: 'Моторна олива Castrol 5W-30', price: 1850, category: 'Мастила', description: 'Високоякісна олива для бензинових та дизельних двигунів.', image: 'https://images.unsplash.com/photo-1635850202422-3318d30ca702?auto=format&fit=crop&q=80&w=400', stock: 30, type: 'auto', brand: 'Castrol', specs: '{"Вязкість": "5W-30", "Обєм": "4л"}' },
-      { name: 'Набір інструментів Intertool', price: 2450, category: 'Інструменти', description: 'Професійний набір з 82 предметів.', image: 'https://images.unsplash.com/photo-1581244277943-fe4a9c777189?auto=format&fit=crop&q=80&w=400', stock: 8, type: 'auto', brand: 'Intertool', specs: '{"Кількість": "82 од."}' },
-      { name: 'Змішувач для кухні Grohe', price: 3500, category: 'Змішувачі', description: 'Німецька якість для вашої кухні.', image: 'https://images.unsplash.com/photo-1584622650111-993a426fbf0a?auto=format&fit=crop&q=80&w=400', stock: 8, type: 'plumbing', brand: 'Grohe', specs: '{"Тип": "Одноважільний", "Матеріал": "Латунь"}' },
-      { name: 'Радіатор опалення 500x1000', price: 2800, category: 'Опалення', description: 'Ефективний сталевий радіатор.', image: 'https://images.unsplash.com/photo-1585131236039-5d539d1184b7?auto=format&fit=crop&q=80&w=400', stock: 12, type: 'plumbing', brand: 'Purmo', specs: '{"Розмір": "500x1000", "Тип": "22"}' },
-      { name: 'Унітаз Cersanit Carina', price: 4200, category: 'Санфаянс', description: 'Компактний унітаз з мікроліфтом.', image: 'https://images.unsplash.com/photo-1585338107529-13afc5f02586?auto=format&fit=crop&q=80&w=400', stock: 5, type: 'plumbing', brand: 'Cersanit', specs: '{"Сидіння": "Мікроліфт"}' },
-      { name: 'Душова система Hansgrohe', price: 12500, category: 'Душові', description: 'Преміальна душова система з термостатом.', image: 'https://images.unsplash.com/photo-1604014237800-1c9102c219da?auto=format&fit=crop&q=80&w=400', stock: 3, type: 'plumbing', brand: 'Hansgrohe', specs: '{"Термостат": "Так"}' },
-      { name: 'Труба металопластикова 16мм', price: 45, category: 'Труби', description: 'Ціна за метр. Надійна труба для опалення.', image: 'https://images.unsplash.com/photo-1542013936693-884638332954?auto=format&fit=crop&q=80&w=400', stock: 100, type: 'plumbing', brand: 'Valtec', specs: '{"Діаметр": "16мм"}' }
+      { name: 'Дзеркало бічне універсальне', price: 1200, category: 'Аксесуари', description: 'Якісне дзеркало заднього виду для вашого авто.', image: '/images/car_mirror_clean.jpg', stock: 10, type: 'auto', brand: 'AutoStyle', specs: '{"Матеріал": "Пластик/Скло", "Колір": "Чорний"}' },
+      { name: 'Акумулятор Bosch S4 74Ah', price: 4199, category: 'Електроніка', description: 'Надійний акумулятор для будь-яких умов.', image: '/images/car_battery_clean.jpg', stock: 5, type: 'auto', brand: 'Bosch', specs: '{"Ємність": "74Ah", "Пусковий струм": "680A"}' },
+      { name: 'Фільтр повітряний', price: 399, category: 'Фільтри', description: 'Ефективне очищення повітря для двигуна.', image: '/images/air_filter_clean.jpg', stock: 20, type: 'auto', brand: 'WIX', specs: '{"Тип": "Панельний"}' },
+      { name: 'Фільтр паливний', price: 349, category: 'Фільтри', description: 'Надійна фільтрація палива.', image: '/images/fuel_filter_clean.jpg', stock: 15, type: 'auto', brand: 'Bosch', specs: '{"Корпус": "Алюміній"}' },
+      { name: 'Моторна олива Castrol 5W-30', price: 1850, category: 'Мастила', description: 'Високоякісна олива для бензинових та дизельних двигунів.', image: '/images/car_fluids_clean.jpg', stock: 30, type: 'auto', brand: 'Castrol', specs: '{"Вязкість": "5W-30", "Обєм": "4л"}' },
+      { name: 'Набір інструментів Intertool', price: 2450, category: 'Інструменти', description: 'Професійний набір ключів та головок.', image: '/images/tools_wrench_clean.jpg', stock: 8, type: 'auto', brand: 'Intertool', specs: '{"Кількість": "82 од."}' },
+      { name: 'Змішувач для кухні Grohe', price: 3500, category: 'Змішувачі', description: 'Німецька якість для вашої кухні.', image: '/images/plumbing_faucet_clean.jpg', stock: 8, type: 'plumbing', brand: 'Grohe', specs: '{"Тип": "Одноважільний", "Матеріал": "Латунь"}' },
+      { name: 'Радіатор опалення 500x1000', price: 2800, category: 'Опалення', description: 'Ефективний секційний радіатор.', image: '/images/heating_radiator_clean.jpg', stock: 12, type: 'plumbing', brand: 'Purmo', specs: '{"Розмір": "500x1000", "Тип": "22"}' },
+      { name: 'Арматура бачка унітазу', price: 620, category: 'Санфаянс', description: 'Надійна зливна арматура з нижнім підведенням.', image: '/images/toilet_valve_clean.jpg', stock: 15, type: 'plumbing', brand: 'Cersanit', specs: '{"Тип": "Кнопковий"}' },
+      { name: 'Душова система Hansgrohe', price: 12500, category: 'Душові', description: 'Преміальна душова система зі стійкою.', image: '/images/plumbing_shower_clean.jpg', stock: 3, type: 'plumbing', brand: 'Hansgrohe', specs: '{"Термостат": "Так"}' },
+      { name: 'Труба поліпропіленова ППР 32мм', price: 85, category: 'Труби', description: 'Ціна за метр. Надійна труба для опалення та водопостачання.', image: '/images/plumbing_pipes_clean.jpg', stock: 100, type: 'plumbing', brand: 'Valtec', specs: '{"Діаметр": "32мм"}' }
     ];
 
     for (const { image, ...productRest } of initialProducts) {
@@ -787,7 +1305,7 @@ export const AdminPage: React.FC = () => {
 **Порада від експерта:** Завжди перевіряйте дату виготовлення. Акумулятор, який простояв на складі більше року, втрачає частину характеристик.`,
         author: 'Олександр Експерт',
         category: 'Поради',
-        image: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&q=80&w=800',
+        image: '/images/car_battery_clean.jpg',
         readTime: '7 хв'
       },
       {
@@ -806,7 +1324,7 @@ export const AdminPage: React.FC = () => {
 **Порада:** Використовуйте тільки якісні запчастини та звертайтеся до професіоналів для монтажу складних систем.`,
         author: 'Майстер Сергій',
         category: 'Сантехніка',
-        image: 'https://images.unsplash.com/photo-1581244277943-fe4a9c777189?auto=format&fit=crop&q=80&w=800',
+        image: '/images/plumbing_pipes_clean.jpg',
         readTime: '5 хв'
       },
       {
@@ -830,7 +1348,7 @@ export const AdminPage: React.FC = () => {
 Будьте уважні на дорогах!`,
         author: 'АвтоЕксперт',
         category: 'Сезонне',
-        image: 'https://images.unsplash.com/photo-1547483151-512140b077a9?auto=format&fit=crop&q=80&w=800',
+        image: '/images/car_tire_clean.jpg',
         readTime: '10 хв'
       },
       {
@@ -854,10 +1372,10 @@ export const AdminPage: React.FC = () => {
 5. Замініть картридж на новий.
 6. Зберіть у зворотному порядку.
 
-**Успіху!** Дрібний ремонт под силу кожному.`,
+**Успіху!** Дрібний ремонт під силу кожному.`,
         author: 'Майстер Олексій',
         category: 'DIY',
-        image: 'https://images.unsplash.com/photo-1542013936-6933-884638332954?auto=format&fit=crop&q=80&w=800',
+        image: '/images/plumbing_faucet_clean.jpg',
         readTime: '6 хв'
       },
       {
@@ -876,7 +1394,7 @@ export const AdminPage: React.FC = () => {
 **Рішення:** Якщо скрип з'явився нещодавно, перевірте товщину колодок. Якщо вони в нормі, спробуйте промити гальмівні диски спеціальним очищувачем.`,
         author: 'Механік Дмитро',
         category: 'Авто',
-        image: 'https://images.unsplash.com/photo-1486262715619-67b85e0b08d3?auto=format&fit=crop&q=80&w=800',
+        image: '/images/disc_brake_pads_clean.jpg',
         readTime: '4 хв'
       },
       {
@@ -899,7 +1417,7 @@ export const AdminPage: React.FC = () => {
 Класика. Довго тримають тепло, але повільно нагріваються. Сучасні дизайнерські моделі виглядають приголомшливо.`,
         author: 'Інженер Віталій',
         category: 'Опалення',
-        image: 'https://images.unsplash.com/photo-1585131236039-5d539d1184b7?auto=format&fit=crop&q=80&w=800',
+        image: '/images/heating_radiator_clean.jpg',
         readTime: '8 хв'
       }
     ];
@@ -1003,38 +1521,153 @@ export const AdminPage: React.FC = () => {
     try {
       const { error } = await supabase.from('products').delete().in('id', selectedProducts);
       if (error) throw error;
+      await deleteProductInternalsBatch(selectedProducts).catch(() => {});
+      setProductInternals((prev) => {
+        const next = { ...prev };
+        selectedProducts.forEach((id) => delete next[String(id)]);
+        return next;
+      });
       setSelectedProducts([]);
-      alert('Товари успішно видалені');
+      setCatalogBanner({ type: 'success', message: 'Вибрані товари успішно видалено.' });
+      await refreshAllData();
     } catch (err) {
-      alert('Помилка при масовому видаленні');
+      setCatalogBanner({ type: 'error', message: 'Помилка при масовому видаленні.' });
     }
   };
 
+  const isFirebaseAdminSignedIn = () => {
+    return isAdminEmail(auth.currentUser?.email);
+  };
+
+  const ensureFirebaseAdminSession = async (): Promise<boolean> => {
+    if (isFirebaseAdminSignedIn()) return true;
+    try {
+      await signInWithGoogle();
+      return isFirebaseAdminSignedIn();
+    } catch {
+      return false;
+    }
+  };
+
+  const wipeAllFirestoreProducts = async (): Promise<{ deleted: number; total: number; stopped: boolean }> => {
+    const snap = await getDocs(collection(db, 'products'));
+    const allIds = snap.docs.map((d) => d.id);
+    const total = allIds.length;
+
+    setDeleteProgressStats({ current: 0, total });
+    setImportStats({ current: 0, total: 0 });
+
+    if (total === 0) {
+      await wipeAllProductInternals().catch(() => {});
+      await invalidateProductsCache();
+      setProducts([]);
+      setProductInternals({});
+      setSelectedProducts([]);
+      setTotalProductsCount(0);
+      setEditedProductIds([]);
+      return { deleted: 0, total: 0, stopped: false };
+    }
+
+    const CHUNK = 400;
+    let deleted = 0;
+    let stopped = false;
+
+    for (let i = 0; i < allIds.length; i += CHUNK) {
+      if (stopImportRef.current || (window as any)._stopDeletionFlag) {
+        stopped = true;
+        break;
+      }
+      const chunk = allIds.slice(i, i + CHUNK);
+      setImportStatus(`Видалення пачки ${Math.floor(i / CHUNK) + 1} з ${Math.ceil(total / CHUNK)}...`);
+      const batch = writeBatch(db);
+      chunk.forEach((id) => batch.delete(doc(db, 'products', id)));
+      await batch.commit();
+      deleted += chunk.length;
+      setDeleteProgressStats({ current: deleted, total });
+      setImportProgress(Math.min(100, Math.round((deleted / total) * 100)));
+    }
+
+    if (!stopped) {
+      setImportStatus('Очищення приватних складських даних...');
+      await wipeAllProductInternals().catch(() => {});
+      setProductInternals({});
+    } else {
+      await deleteProductInternalsBatch(allIds.slice(0, deleted)).catch(() => {});
+    }
+
+    await invalidateProductsCache();
+    setSelectedProducts([]);
+    if (!stopped) {
+      setProducts([]);
+      setTotalProductsCount(0);
+      setEditedProductIds([]);
+    }
+
+    return { deleted, total, stopped };
+  };
+
   const handleDeleteAllProducts = async () => {
+    setCatalogBanner(null);
+    const hasSession = await ensureFirebaseAdminSession();
+    if (!hasSession) {
+      setCatalogBanner({
+        type: 'error',
+        message: 'Для очищення каталогу увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).',
+      });
+      return;
+    }
+
     setIsConfirmingDeleteAll(false);
     setIsImporting(true);
-    setImportProgress(0);
-    
-    try {
-      // Supabase is better with many deletions if you use RPC or just delete all with a filter
-      // For a simple 'delete all', it might be limited by RLS or timeout if it's 8000.
-      // But we can try the direct approach:
-      const { error, count } = await supabase
-        .from('products')
-        .delete()
-        .neq('id', '00000000-0000-0000-0000-000000000000'); // Deletes everything but that phantom id
+    setImportProgress(2);
+    setImportStatus('Сканування всіх товарів у Firestore...');
+    setImportStats({ current: 0, total: 0 });
+    setDeleteProgressStats({ current: 0, total: 0 });
+    setShouldStopDeletion(false);
+    setShouldStopImport(false);
+    stopImportRef.current = false;
+    (window as any)._stopDeletionFlag = false;
 
-      if (error) throw error;
-      
-      alert(`Всі товари успішно видалені.`);
-      setTotalProductsCount(0);
-      setProducts([]);
+    try {
+      const { deleted, total, stopped } = await wipeAllFirestoreProducts();
+      if (total === 0) {
+        setCatalogBanner({
+          type: 'info',
+          message: 'Каталог уже порожній (0 товарів) і повністю готовий до нового імпорту.',
+        });
+      } else if (stopped) {
+        await refreshAllData();
+        setCatalogBanner({
+          type: 'info',
+          message: `Видалення зупинено: видалено ${deleted} з ${total} товарів. Натисніть «Очистити каталог» ще раз, щоб завершити.`,
+        });
+      } else {
+        await refreshAllData();
+        setCatalogBanner({
+          type: 'success',
+          message: `Усі товари успішно видалено (${deleted} шт). Каталог чистий (0 товарів) і готовий до нового імпорту!`,
+        });
+      }
     } catch (err: any) {
       console.error('CRITICAL: Delete all error:', err);
-      alert(`Помилка при видаленні: ${err.message}`);
+      const msg = String(err?.code || err?.message || '').toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+        setCatalogBanner({
+          type: 'error',
+          message: 'Перевищено денну квоту записів Firestore (Free Tier). Частину товарів видалено — продовжіть після оновлення ліміту.',
+        });
+      } else {
+        setCatalogBanner({
+          type: 'error',
+          message: `Помилка при очищенні каталогу: ${err?.message || 'невідома помилка'}`,
+        });
+      }
     } finally {
       setIsImporting(false);
       setImportProgress(0);
+      setDeleteProgressStats({ current: 0, total: 0 });
+      setImportStatus('');
+      (window as any)._stopDeletionFlag = false;
     }
   };
 
@@ -1225,8 +1858,8 @@ export const AdminPage: React.FC = () => {
 
     try {
       const currentEmail = auth.currentUser?.email?.toLowerCase();
-      if (currentEmail !== 'vajopyrto@gmail.com') {
-        setDedupeError('Для сканування та видалення дублікатів у Firestore увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).');
+      if (!isAdminEmail(currentEmail)) {
+        setDedupeError(`Для сканування та видалення дублікатів у Firestore увійдіть через Google-акаунт адміністратора (${formatAdminEmailsLabel()}).`);
         setDedupeScanning(false);
         return;
       }
@@ -1372,7 +2005,9 @@ export const AdminPage: React.FC = () => {
   const handleDownloadTemplate = () => {
     const data = [{
       "Назва": "Приклад товару",
-      "Ціна": 1000,
+      "Ціна продажу": 1000,
+      "Ціна закупівлі": 650,
+      "Місце на складі": "Стелаж А-1, полиця 2",
       "Категорія": "Автотовари",
       "Артикул": "ART-123",
       "Бренд": "BrandName",
@@ -1389,18 +2024,23 @@ export const AdminPage: React.FC = () => {
 
   const handleExportProducts = (targetProducts?: Product[]) => {
     const listToExport = targetProducts || products;
-    const data = listToExport.map(p => ({
-      "ID": p.id,
-      "Назва": p.name,
-      "Ціна (грн)": p.price,
-      "Категорія": p.category,
-      "Артикул": p.article || '',
-      "Бренд": p.brand || '',
-      "Опис": p.description || '',
-      "Зображення (URL)": p.image || p.image_url || '',
-      "Тип": p.type,
-      "Кількість (Склад)": p.stock,
-    }));
+    const data = listToExport.map(p => {
+      const internal = productInternals[String(p.id)];
+      return {
+        "ID": p.id,
+        "Назва": p.name,
+        "Ціна продажу (грн)": p.price,
+        "Ціна закупівлі (грн)": internal?.purchase_price ?? '',
+        "Місце на складі": internal?.warehouse_location || '',
+        "Категорія": p.category,
+        "Артикул": p.article || '',
+        "Бренд": p.brand || '',
+        "Опис": p.description || '',
+        "Зображення (URL)": p.image || p.image_url || '',
+        "Тип": p.type,
+        "Кількість (Склад)": p.stock,
+      };
+    });
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Products");
@@ -1436,7 +2076,22 @@ export const AdminPage: React.FC = () => {
 
   const handleAddProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    setIsRefreshing(true); // Reuse refreshing state as loading indicator
+    if (isSavingProduct) return;
+
+    const cleanName = String(newProduct.name || '').trim().slice(0, 195);
+    const numPrice = Number(newProduct.price);
+    if (!cleanName) {
+      setProductSaveError('Введіть назву товару.');
+      return;
+    }
+    if (Number.isNaN(numPrice) || numPrice < 0) {
+      setProductSaveError('Вкажіть коректну ціну (>= 0).');
+      return;
+    }
+
+    setProductSaveError(null);
+    setIsSavingProduct(true);
+    setIsRefreshing(true);
     try {
       let parsedSpecs = null;
       if (newProduct.specs) {
@@ -1447,33 +2102,45 @@ export const AdminPage: React.FC = () => {
         }
       }
 
-      const cleanImageUrl = processAndConvertImageUrls(newProduct.image);
+      const cleanImageUrl = formatDeduplicatedImageString(newProduct.image);
+      const newDocId = doc(collection(db, 'products')).id;
 
       const { error } = await supabase.from('products').insert({
-        name: newProduct.name,
-        price: Number(newProduct.price),
-        category: newProduct.category,
-        description: newProduct.description,
+        id: newDocId,
+        name: cleanName,
+        price: numPrice,
+        category: String(newProduct.category || '').trim().slice(0, 95),
+        description: newProduct.description || '',
+        image: cleanImageUrl,
         image_url: cleanImageUrl,
-        stock: Number(newProduct.stock) || 1,
-        type: newProduct.type,
-        brand: newProduct.brand,
-        article: newProduct.article,
+        stock: Math.max(0, Number(newProduct.stock) || 1),
+        type: newProduct.type === 'plumbing' ? 'plumbing' : 'auto',
+        brand: String(newProduct.brand || '').trim().slice(0, 95),
+        article: String(newProduct.article || '').trim().slice(0, 95),
         specs: parsedSpecs,
         created_at: new Date().toISOString()
       });
-      
+
       if (error) throw error;
-      
+
+      const savedInternal = await saveProductInternal(newDocId, {
+        purchase_price: newProduct.purchase_price,
+        warehouse_location: newProduct.warehouse_location,
+      });
+      if (savedInternal) {
+        setProductInternals((prev) => ({ ...prev, [newDocId]: savedInternal }));
+      }
+
+      await invalidateProductsCache();
       setIsAddingProduct(false);
-      setNewProduct({ name: '', price: 0, category: '', description: '', image: '', stock: 1, type: 'auto', brand: '', article: '', specs: '' });
+      setNewProduct({ name: '', price: 0, purchase_price: '', warehouse_location: '', category: '', description: '', image: '', stock: 1, type: 'auto', brand: '', article: '', specs: '' });
       setClonedFromProductName(null);
-      alert('Товар успішно додано до бази даних!');
-      await refreshAllData(); // Force immediate refresh from DB
+      await refreshAllData();
     } catch (err: any) {
       console.error('Add product error:', err);
-      alert(`Помилка при додаванні: ${err.message || 'невідома помилка'}`);
+      setProductSaveError(`Помилка при додаванні: ${err?.message || 'невідома помилка'}`);
     } finally {
+      setIsSavingProduct(false);
       setIsRefreshing(false);
     }
   };
@@ -1484,11 +2151,18 @@ export const AdminPage: React.FC = () => {
       try {
         const { error } = await supabase.from('products').delete().eq('id', productToDelete.id);
         if (error) throw error;
+        await deleteProductInternalsBatch([productToDelete.id]).catch(() => {});
+        setProductInternals((prev) => {
+          const next = { ...prev };
+          delete next[String(productToDelete.id)];
+          return next;
+        });
+        await invalidateProductsCache();
         setProductToDelete(null);
         await refreshAllData();
       } catch (err: any) {
         console.error('Delete product error:', err);
-        alert(`Помилка при видаленні: ${err.message}`);
+        setCatalogBanner({ type: 'error', message: `Помилка при видаленні: ${err.message}` });
       } finally {
         setIsRefreshing(false);
       }
@@ -1501,25 +2175,40 @@ export const AdminPage: React.FC = () => {
 
   const handleUpdateProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingProduct) return;
-    
+    if (!editingProduct || isSavingProduct) return;
+
+    const cleanName = String(editingProduct.name || '').trim().slice(0, 195);
+    const numPrice = Number(editingProduct.price);
+    if (!cleanName) {
+      setProductSaveError('Назва товару не може бути порожньою.');
+      return;
+    }
+    if (Number.isNaN(numPrice) || numPrice < 0) {
+      setProductSaveError('Ціна товару має бути числом >= 0.');
+      return;
+    }
+
+    setProductSaveError(null);
+    setIsSavingProduct(true);
     setIsRefreshing(true);
     try {
-      const { id, created_at, ...rawUpdateData } = editingProduct as any;
-      
-      const cleanImageUrl = processAndConvertImageUrls(rawUpdateData.image ?? '');
-      
-      // Clean up data to avoid sending invalid columns or id
+      const { id, created_at, raw_image_url, ...rawUpdateData } = editingProduct as any;
+
+      const cleanImageUrl = formatDeduplicatedImageString(rawUpdateData.image ?? '');
+      const cleanImagesList = splitProductImageUrls(cleanImageUrl);
+
       const updateData = {
-        name: rawUpdateData.name,
-        price: Number(rawUpdateData.price),
-        category: rawUpdateData.category,
-        description: rawUpdateData.description,
+        name: cleanName,
+        price: numPrice,
+        category: String(rawUpdateData.category || '').trim().slice(0, 95),
+        description: rawUpdateData.description || '',
+        image: cleanImageUrl,
         image_url: cleanImageUrl,
-        stock: Number(rawUpdateData.stock),
-        type: rawUpdateData.type,
-        brand: rawUpdateData.brand,
-        article: rawUpdateData.article,
+        images: cleanImagesList,
+        stock: Math.max(0, Number(rawUpdateData.stock) || 0),
+        type: rawUpdateData.type === 'plumbing' ? 'plumbing' : 'auto',
+        brand: String(rawUpdateData.brand || '').trim().slice(0, 95),
+        article: String(rawUpdateData.article || '').trim().slice(0, 95),
         specs: typeof rawUpdateData.specs === 'object' ? JSON.stringify(rawUpdateData.specs) : rawUpdateData.specs
       };
 
@@ -1529,20 +2218,28 @@ export const AdminPage: React.FC = () => {
         .eq('id', id);
 
       if (error) throw error;
-      
+
+      const savedInternal = await saveProductInternal(id, {
+        purchase_price: editingInternal.purchase_price,
+        warehouse_location: editingInternal.warehouse_location,
+      });
+      if (savedInternal) {
+        setProductInternals((prev) => ({ ...prev, [String(id)]: savedInternal }));
+      }
+
+      await invalidateProductsCache();
       setEditingProduct(null);
-      // Track recently edited product ID
       setEditedProductIds(prev => {
         const updated = Array.from(new Set([id, ...prev])).slice(0, 10);
         localStorage.setItem('edited_product_ids', JSON.stringify(updated));
         return updated;
       });
-      alert('Зміни збережено для всіх користувачів!');
       await refreshAllData();
     } catch (err: any) {
       console.error('Update product error:', err);
-      alert(`Помилка при збереженні: ${err.message}`);
+      setProductSaveError(`Помилка при збереженні: ${err?.message || 'невідома помилка'}`);
     } finally {
+      setIsSavingProduct(false);
       setIsRefreshing(false);
     }
   };
@@ -1629,10 +2326,12 @@ export const AdminPage: React.FC = () => {
   const handleSyncUTR = async () => {
     setIsSyncingUTR(true);
     try {
+      const authHeaders = await getAdminAuthHeaders();
       const response = await fetch('/api/sync/utr', {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json'
+          'Content-Type': 'application/json',
+          ...authHeaders
         }
       });
       const data = await response.json();
@@ -1649,20 +2348,305 @@ export const AdminPage: React.FC = () => {
     }
   };
 
+  const prepareNormalizedImportList = (rawItems: any[]) => {
+    const seenKeys = new Set<string>();
+    const uniqueList: any[] = [];
+    let skippedDupes = 0;
+
+    for (const item of rawItems) {
+      const safeName = String(item.name || '').trim().slice(0, 195);
+      const safePrice = Number.isFinite(Number(item.price)) && Number(item.price) >= 0 ? Number(item.price) : 0;
+      if (!safeName) continue;
+
+      const safeType: 'auto' | 'plumbing' = item.type === 'plumbing' ? 'plumbing' : 'auto';
+      const safeArticle = String(item.article || '').trim().slice(0, 95);
+      const safeBrand = String(item.brand || '').trim().slice(0, 95);
+      const safeCategory = (String(item.category || '').trim() || (safeType === 'plumbing' ? 'Сантехніка' : 'Загальне')).slice(0, 95);
+      const safeStock = parseStockValue(item.stock);
+
+      const purchasePrice = sanitizePurchasePrice(item.purchase_price ?? item.purchasePrice);
+      const warehouseLocation = sanitizeWarehouseLocation(item.warehouse_location ?? item.warehouseLocation);
+
+      const dedupeKey = safeArticle.length >= 3
+        ? `art:${safeArticle.toLowerCase()}|${safeBrand.toLowerCase()}|${safeName.toLowerCase().slice(0, 40)}`
+        : `name:${safeName.toLowerCase()}|${safeType}|p:${safePrice}|loc:${warehouseLocation.toLowerCase()}`;
+
+      if (seenKeys.has(dedupeKey)) {
+        skippedDupes++;
+        continue;
+      }
+      seenKeys.add(dedupeKey);
+
+      const rawImageInput = Array.isArray(item.images)
+        ? item.images.join(', ')
+        : String(item.image_url || item.image || '').trim();
+      const cleanImageStr = formatDeduplicatedImageString(rawImageInput);
+      const cleanImagesArr = splitProductImageUrls(cleanImageStr);
+
+      uniqueList.push({
+        name: safeName,
+        price: safePrice,
+        category: safeCategory,
+        description: String(item.description || (safeArticle ? `Артикул: ${safeArticle}` : '')).slice(0, 10000),
+        image: cleanImageStr,
+        image_url: cleanImageStr,
+        images: cleanImagesArr,
+        stock: safeStock,
+        type: safeType,
+        brand: safeBrand,
+        article: safeArticle,
+        ...(item.specs !== undefined ? { specs: item.specs } : {}),
+        // Admin-only private fields (stripped before writing to /products, saved only to /product_internal)
+        _privatePurchasePrice: purchasePrice,
+        _privateWarehouseLocation: warehouseLocation,
+      });
+    }
+
+    return { uniqueList, skippedDupes };
+  };
+
+  const buildImportResumeKey = (
+    name: string,
+    type: string,
+    price: number,
+    article?: string,
+    warehouseLocation?: string,
+    useLocation: boolean = true
+  ) => {
+    const cleanArt = String(article || '').trim().toLowerCase();
+    const cleanName = String(name || '').trim().toLowerCase();
+    const normPrice = Math.round((Number(price) || 0) * 100) / 100;
+    const normType = type === 'plumbing' ? 'plumbing' : 'auto';
+    if (cleanArt.length >= 3) {
+      return `art:${cleanArt}|${cleanName.slice(0, 40)}`;
+    }
+    const loc = useLocation ? String(warehouseLocation || '').trim().toLowerCase() : '';
+    return `name:${cleanName}|${normType}|p:${normPrice}${useLocation ? `|loc:${loc}` : ''}`;
+  };
+
+  const filterOutExistingProducts = (items: any[]) => {
+    if (products.length === 0) return { toImport: items, skippedExisting: 0 };
+    const hasLoadedInternals = Object.keys(productInternals).length > 0;
+    const existingKeys = new Set<string>();
+    for (const p of products) {
+      const loc = hasLoadedInternals ? (productInternals[String(p.id)]?.warehouse_location || '') : '';
+      existingKeys.add(buildImportResumeKey(p.name, p.type, p.price, p.article, loc, hasLoadedInternals));
+      // Also register location-less key when imported row has no location or internals weren't saved
+      existingKeys.add(buildImportResumeKey(p.name, p.type, p.price, p.article, '', false));
+    }
+
+    const toImport: any[] = [];
+    let skippedExisting = 0;
+    for (const item of items) {
+      const itemLoc = item._privateWarehouseLocation || '';
+      const exactKey = buildImportResumeKey(item.name, item.type, item.price, item.article, itemLoc, hasLoadedInternals);
+      const fallbackKey = buildImportResumeKey(item.name, item.type, item.price, item.article, '', false);
+      const isDuplicate = hasLoadedInternals && itemLoc
+        ? existingKeys.has(exactKey)
+        : existingKeys.has(fallbackKey);
+      if (isDuplicate) {
+        skippedExisting++;
+      } else {
+        toImport.push(item);
+      }
+    }
+    return { toImport, skippedExisting };
+  };
+
+  const commitBatchWithTimeoutAndAbort = async (batch: ReturnType<typeof writeBatch>, timeoutMs = 35000) => {
+    if (stopImportRef.current) {
+      throw new Error('IMPORT_ABORTED_BY_USER');
+    }
+
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let pollId: ReturnType<typeof setInterval> | null = null;
+
+    try {
+      await Promise.race([
+        batch.commit(),
+        new Promise<never>((_, reject) => {
+          timeoutId = setTimeout(() => {
+            reject(new Error('FIRESTORE_COMMIT_TIMEOUT'));
+          }, timeoutMs);
+          pollId = setInterval(() => {
+            if (stopImportRef.current) {
+              reject(new Error('IMPORT_ABORTED_BY_USER'));
+            }
+          }, 200);
+        }),
+      ]);
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (pollId) clearInterval(pollId);
+    }
+  };
+
+  // Writes public /products and private /product_internal in ONE atomic Firestore batch (no redundant per-batch IndexedDB writes)
+  const insertProductChunkWithInternals = async (chunk: any[]) => {
+    const batch = writeBatch(db);
+
+    for (const item of chunk) {
+      const productRef = doc(collection(db, 'products'));
+      const id = productRef.id;
+      const img = String(item.image_url || item.image || '').trim();
+      const safeName = (String(item.name || '').trim() || 'Товар').slice(0, 195);
+      const rawPrice = Number(item.price ?? 0);
+      const safePrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? Math.round(rawPrice * 100) / 100 : 0;
+      const rawStock = Number(item.stock ?? 1);
+      const safeStock = Number.isFinite(rawStock) && rawStock >= 0 ? Math.floor(rawStock) : 0;
+
+      const publicPayload: Record<string, any> = {
+        name: safeName,
+        price: safePrice,
+        category: (String(item.category || '').trim() || 'Загальне').slice(0, 95),
+        description: String(item.description || '').slice(0, 10000),
+        image: img,
+        image_url: img,
+        images: Array.isArray(item.images)
+          ? item.images.filter((u: unknown) => typeof u === 'string' && u.trim().length > 0)
+          : img
+          ? [img]
+          : [],
+        stock: safeStock,
+        type: item.type === 'plumbing' ? 'plumbing' : 'auto',
+        brand: String(item.brand || '').trim().slice(0, 95),
+        article: String(item.article || '').trim().slice(0, 95),
+        created_at: serverTimestamp(),
+      };
+      if (item.specs !== undefined && item.specs !== null) {
+        publicPayload.specs = typeof item.specs === 'string' ? item.specs : JSON.stringify(item.specs);
+      }
+
+      batch.set(productRef, publicPayload);
+
+      const buyPrice = item._privatePurchasePrice ?? null;
+      const loc = typeof item._privateWarehouseLocation === 'string' ? item._privateWarehouseLocation.trim().slice(0, 195) : '';
+      if (buyPrice !== null || loc.length > 0) {
+        batch.set(doc(db, 'product_internal', id), {
+          productId: id,
+          purchase_price: buyPrice,
+          warehouse_location: loc,
+          updated_at: serverTimestamp(),
+        });
+      }
+    }
+
+    await commitBatchWithTimeoutAndAbort(batch, 35000);
+  };
+
   const handleImportExcel = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     const fileName = file.name.toLowerCase();
-    if (!fileName.endsWith('.xlsx') && !fileName.endsWith('.xls') && !fileName.endsWith('.csv')) {
-      alert('Будь ласка, виберіть файл формату Excel (.xlsx, .xls) або .csv');
+    const isJson = fileName.endsWith('.json');
+    if (!isJson && !fileName.endsWith('.xlsx') && !fileName.endsWith('.xls') && !fileName.endsWith('.csv')) {
+      setCatalogBanner({
+        type: 'error',
+        message: 'Підтримуються формати Excel (.xlsx, .xls), .csv та .json.',
+      });
       return;
     }
 
+    setCatalogBanner(null);
     setIsImporting(true);
     setImportProgress(0);
+    setImportStatus('Читання та перевірка файлу...');
 
     const fileInput = e.target;
+
+    if (isJson) {
+      const textReader = new FileReader();
+      textReader.onload = (evt) => {
+        try {
+          const parsed = JSON.parse(String(evt.target?.result || '[]'));
+          const rows = Array.isArray(parsed)
+            ? parsed
+            : Array.isArray(parsed?.products)
+            ? parsed.products
+            : Array.isArray(parsed?.items)
+            ? parsed.items
+            : [];
+
+          const mapped = rows
+            .map((r: any) => {
+              const rawName = String(r.name || r.title || r['SEO-назва товару'] || r['Назва товару'] || r['Назва'] || '').trim();
+              if (!rawName) return null;
+              const rawPrice = r.price ?? r['Продаж'] ?? r['Ціна продажу'] ?? r['Ціна продажу (грн)'] ?? r['Ціна'] ?? 0;
+              const numPrice =
+                typeof rawPrice === 'number'
+                  ? Math.round(rawPrice * 100) / 100
+                  : Math.round((parseFloat(String(rawPrice).replace(/[₴$€\s]/g, '').replace(',', '.').replace(/[^0-9.]/g, '')) || 0) * 100) / 100;
+              const rawPurchase =
+                r.purchase_price ??
+                r.purchasePrice ??
+                r['Ціна закупівлі'] ??
+                r['Ціна закупівлі (грн)'] ??
+                r['Закупівля'] ??
+                r['Закупка'] ??
+                r['Собівартість'];
+              const rawWarehouse =
+                r.warehouse_location ??
+                r.warehouseLocation ??
+                r['Місце на складі'] ??
+                r['Місце зберігання'] ??
+                r['Місце'] ??
+                r['Склад'] ??
+                r['Полиця'] ??
+                '';
+              const inferredType = inferProductTypeFromText(
+                rawName,
+                r.type || r['Розділ'] || r['Тип'] || r['Напрямок'] || r['Відділ'] || r['Авто / Сантехніка'] || r['Автотовари / Сантехніка'],
+                r.category || r['Категорія'] || r['Категорії'] || r['Підкатегорія']
+              );
+              const { cleanName, finalType } = cleanProductNameAndType(rawName, inferredType);
+              return {
+                name: cleanName,
+                price: numPrice,
+                purchase_price: rawPurchase,
+                warehouse_location: rawWarehouse,
+                category: r.category || r['Категорія'] || r['Категорії'] || r['Підкатегорія'] || (finalType === 'plumbing' ? 'Сантехніка' : 'Загальне'),
+                description: r.description || r['Опис'] || '',
+                image_url: r.image_url || r.image || r['Зображення'] || '',
+                images: Array.isArray(r.images) ? r.images : undefined,
+                stock: parseStockValue(r.stock ?? r['Залишок']),
+                type: finalType,
+                brand: r.brand || r['Бренд'] || '',
+                article: r.article || r.sku || r['Артикул'] || '',
+                specs: r.specs,
+              };
+            })
+            .filter(Boolean);
+
+          const { uniqueList, skippedDupes } = prepareNormalizedImportList(mapped);
+          if (uniqueList.length === 0) {
+            setCatalogBanner({
+              type: 'error',
+              message: 'У JSON-файлі не знайдено коректних товарів (потрібне поле name або Назва).',
+            });
+            setIsImporting(false);
+            return;
+          }
+
+          setPendingProductsToImport(uniqueList);
+          setImportDedupeSkipped(skippedDupes);
+          setWipeBeforeImport(false);
+          setSkipExistingInDb(true);
+          setIsConfirmingRegularImport(true);
+          setIsImporting(false);
+          if (fileInput) fileInput.value = '';
+        } catch (err: any) {
+          console.error('JSON import error:', err);
+          setCatalogBanner({
+            type: 'error',
+            message: `Помилка читання JSON: ${err?.message || 'некоректний формат файлу.'}`,
+          });
+          setIsImporting(false);
+        }
+      };
+      textReader.readAsText(file, 'utf-8');
+      return;
+    }
 
     const reader = new FileReader();
     reader.onload = async (evt) => {
@@ -1671,83 +2655,132 @@ export const AdminPage: React.FC = () => {
         if (!dataBuffer) throw new Error('Не вдалося прочитати файл');
 
         const workbook = XLSX.read(dataBuffer, { type: 'array' });
-        
-        // Use the first sheet by default
-        const targetSheetName = workbook.SheetNames[0];
-        const ws = workbook.Sheets[targetSheetName];
-        
-        // Convert to JSON with raw headers to see what's actually there
-        const rawData = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" }) as any[][];
+        const { headers, rows: allRows } = extractBestSheetRows(workbook);
 
-        // Find the header row index (row with multiple columns with text)
-        const headerRowIndex = findHeaderRowIndex(rawData);
-
-        const allRows = XLSX.utils.sheet_to_json(ws, { range: headerRowIndex, defval: "" }) as any[];
-        
         if (allRows.length === 0) {
-          alert('Файл порожній або не містить даних після заголовку.');
+          setCatalogBanner({
+            type: 'error',
+            message: 'Файл порожній або не містить рядків після заголовка.',
+          });
           setIsImporting(false);
           return;
         }
 
-        // Pre-calculate column mapping for better performance
-        const parsedKeys = allRows[0] ? Object.keys(allRows[0]) : [];
-        const rawHeaders = rawData[headerRowIndex] ? rawData[headerRowIndex].map(h => h ? h.toString().trim() : "").filter(Boolean) : [];
-        const headers = Array.from(new Set([...parsedKeys, ...rawHeaders]));
+        const isPurchaseHeader = (h: string) =>
+          /закуп|собіварт|себестоим|вхідн|purchase|cost\s*price|buy\s*price|опт/i.test(h);
+        const isMetaNameHeader = (h: string) =>
+          /стан\s*назв|статус\s*назв|збіг|дубл/i.test(h);
+        const isWarehouseHeader = (h: string) =>
+          !/на\s*сайт/i.test(h) &&
+          (/^місце$/i.test(h.trim()) ||
+            /^место$/i.test(h.trim()) ||
+            /місце\s*(на\s*склад|зберіг)|место\s*на\s*склад|полиц|стелаж|комірк|ячейк|локаці|warehouse|location|shelf|bin/i.test(h));
 
-        const findMappedKey = (targetKeys: string[]) => {
-          return headers.find(h => 
-            targetKeys.some(tk => {
-              const normH = h.toLowerCase().trim();
-              const normTK = tk.toLowerCase().trim();
-              return normH === normTK || normH.includes(normTK);
-            })
-          );
+        const findMappedKey = (targetKeys: string[], exclude?: (h: string) => boolean) => {
+          // Exact match pass first, then substring match
+          for (const tk of targetKeys) {
+            const normTK = tk.toLowerCase().trim();
+            const exact = headers.find((h) => (!exclude || !exclude(h)) && h.toLowerCase().trim() === normTK);
+            if (exact) return exact;
+          }
+          return headers.find((h) => {
+            if (exclude && exclude(h)) return false;
+            const normH = h.toLowerCase().trim();
+            return targetKeys.some((tk) => normH.includes(tk.toLowerCase().trim()));
+          });
         };
 
+        const detectedNameKey = findMappedKey(
+          ["SEO-назва товару", "SEO назва товару", "Назва товару", "Повна назва товару", "Назва", "Name", "Наименование", "Title", "Товар"],
+          isMetaNameHeader
+        );
+        const detectedPurchaseKey = findMappedKey([
+          "Закупівля", "Ціна закупівлі", "Ціна закупівлі (грн)", "Ціна закупівлі, грн", "Закупівельна ціна",
+          "Ціна закупки", "Закупка", "Закуп", "Собівартість", "Вхідна ціна",
+          "Закупочная цена", "Себестоимость", "Purchase price", "Cost price", "Buy price", "purchase_price", "Опт"
+        ]);
+        const detectedPriceKey =
+          findMappedKey([
+            "Продаж", "Продажа", "Ціна продажу", "Ціна продажу, грн", "Ціна продажу грн", "Ціна продажу (грн)",
+            "Роздрібна ціна", "Роздріб", "Ціна на сайт", "Sale price", "Retail price"
+          ], isPurchaseHeader) ||
+          findMappedKey(["Ціна (грн)", "Ціна", "Price", "Цена"], isPurchaseHeader);
+        const detectedWarehouseKey = findMappedKey([
+          "Місце", "Місце на складі", "Місце зберігання", "Місце складу", "Складське місце",
+          "Полиця", "Стелаж", "Комірка", "Локація", "Ячейка", "Место", "Место на складе",
+          "Складское место", "Warehouse location", "Warehouse", "Location", "Shelf", "Bin", "warehouse_location", "Склад"
+        ], (h) => /на\s*сайт|кільк|залиш|наявн|qty|count|stock/i.test(h));
+        const detectedStockKey = findMappedKey(["Залишок", "Остаток", "Stock", "Кількість", "Кол-во", "Наявність"], isWarehouseHeader);
+
+        const reservedKeys = new Set(
+          [detectedNameKey, detectedPurchaseKey, detectedPriceKey, detectedWarehouseKey, detectedStockKey].filter(Boolean) as string[]
+        );
+
+        // First detect Auto vs Plumbing section column by its actual cell values ("Автотовари" / "Сантехніка"), then by header name
+        const detectedTypeKey =
+          detectTypeColumnFromSamples(headers, allRows, reservedKeys) ||
+          findMappedKey(
+            [
+              "Автотовари / Сантехніка", "Авто / Сантехніка", "Авто/Сантехніка", "Розділ сайту",
+              "Розділ", "Напрямок", "Напрям", "Відділ", "Секція", "Розділення",
+              "Тип товару", "Тип", "Місце на сайті", "Type", "Section", "Department"
+            ],
+            (h) => reservedKeys.has(h) || isWarehouseHeader(h)
+          );
+
+        const detectedCategoryKey = findMappedKey(
+          ["Категорія", "Категорії", "Категорія товару", "Підкатегорія", "Category", "Категория", "Група", "Group", "Розділ / Категорія", "Розділ/Категорія"],
+          (h) => reservedKeys.has(h) || h === detectedTypeKey
+        );
+
         const fieldMapping = {
-          name: findMappedKey(["Назва", "Назва товару", "Повна назва товару", "Name", "Наименование", "Title", "Товар", "SEO-назва товару", "SEO назва товару"]),
-          price: findMappedKey(["Ціна", "Ціна (грн)", "Ціна продажу, грн", "Ціна продажу грн", "Ціна продажу", "Price", "Цена", "Cost"]),
-          category: findMappedKey(["Категорія", "Category", "Категория", "Group", "Розділ / Категорія", "Розділ/Категорія", "Розділ", "Категорія"]),
-          article: findMappedKey(["Артикул", "Оригінал (скорочено)", "Article", "Код", "Sku"]),
+          name: detectedNameKey,
+          purchase_price: detectedPurchaseKey,
+          price: detectedPriceKey,
+          warehouse_location: detectedWarehouseKey,
+          category: detectedCategoryKey,
+          article: findMappedKey(["Артикул", "Оригінал (скорочено)", "Article", "Код", "Sku", "Каталожний номер"]),
           brand: findMappedKey(["Бренд", "Виробник", "Brand", "Производитель", "Країна виробника", "Країна виробник", "Країна"]),
-          description: findMappedKey(["Опис", "Опис товару (SEO)", "Опис для сайту", "Description", "Описание", "SEO", "Опис для сайту"]),
-          image: findMappedKey(["Зображення", "Оригінал (посилання)", "Image", "Изображение", "Link", "URL", "Фото"]),
-          type: findMappedKey(["Тип", "Місце на сайті", "Місце", "Type"]),
-          stock: findMappedKey(["Залишок", "Stock", "Кількість", "Кол-во"])
+          description: findMappedKey(
+            ["Опис", "Опис товару (SEO)", "Опис для сайту", "Description", "Описание"],
+            (h) => h === detectedNameKey || h === detectedTypeKey || h === detectedCategoryKey || isMetaNameHeader(h) || /назв/i.test(h)
+          ),
+          image: findMappedKey(["Зображення", "Оригінал (посилання)", "Image", "Изображение", "Link", "URL", "Фото", "Посилання на фото"]),
+          type: detectedTypeKey,
+          stock: detectedStockKey
         };
 
         let currentCategory = "Загальне";
-        const productsToImport: any[] = [];
+        const rawMappedProducts: any[] = [];
 
         allRows.forEach((p) => {
           const nameRaw = fieldMapping.name ? p[fieldMapping.name] : undefined;
           const name = nameRaw?.toString().trim() || "";
-          
+
           if (!name || name === "" || name.includes('Позицій:')) return;
 
           const priceRaw = fieldMapping.price ? p[fieldMapping.price] : undefined;
-          
+
           let cleanPrice = 0;
-          if (typeof priceRaw === 'number') cleanPrice = priceRaw;
-          else if (priceRaw) {
+          if (typeof priceRaw === 'number') {
+            cleanPrice = Math.round(priceRaw * 100) / 100;
+          } else if (priceRaw !== undefined && priceRaw !== null && String(priceRaw).trim() !== '') {
             const sanitized = priceRaw.toString().replace(/[₴$€\s]/g, '').replace(',', '.');
-            cleanPrice = parseFloat(sanitized.replace(/[^0-9.]/g, '')) || 0;
+            const parsedNum = parseFloat(sanitized.replace(/[^0-9.]/g, '')) || 0;
+            cleanPrice = Math.round(parsedNum * 100) / 100;
           }
 
-          // Recognition of Category Row (Image 2)
           const isCategoryMarker = name.startsWith('▶') || name.startsWith('►') || name.startsWith('•') || name.startsWith('⁃') || name.startsWith('>');
           const hasExplicitCategoryColumn = !!fieldMapping.category;
-          
+
           if (isCategoryMarker || (!hasExplicitCategoryColumn && name && (isNaN(cleanPrice) || cleanPrice <= 0))) {
             const potentialCat = name.replace(/^[▶►•⁃>\s]+/, '').trim();
             if (potentialCat.length > 2 && potentialCat.length < 100) {
               currentCategory = potentialCat;
-              return; // Skip category row itself
+              return;
             }
           }
 
-          // If it's a product row (must have name and price)
           if (name && !isNaN(cleanPrice) && cleanPrice > 0) {
             const categoryValue = fieldMapping.category ? p[fieldMapping.category] : undefined;
             const descriptionValue = fieldMapping.description ? p[fieldMapping.description] : undefined;
@@ -1756,33 +2789,24 @@ export const AdminPage: React.FC = () => {
             const typeValue = fieldMapping.type ? p[fieldMapping.type] : undefined;
             const brandValue = fieldMapping.brand ? p[fieldMapping.brand] : undefined;
             const articleValue = fieldMapping.article ? p[fieldMapping.article] : undefined;
+            const purchasePriceValue = fieldMapping.purchase_price ? p[fieldMapping.purchase_price] : undefined;
+            const warehouseLocationValue = fieldMapping.warehouse_location ? p[fieldMapping.warehouse_location] : undefined;
 
-            // Determine type based on "Місце на сайті" or logic
-            let finalType = 'auto'; // Default
-            const typeStr = typeValue?.toString().toLowerCase() || '';
-            const nameLower = name.toLowerCase();
-
-            if (typeStr.includes('сантехніка') || typeStr.includes('plumbing') || nameLower.includes('труба') || nameLower.includes('кран') || nameLower.includes('сифон') || nameLower.includes('змішувач')) {
-              finalType = 'plumbing';
-            } else if (typeStr.includes('авто') || typeStr.includes('auto')) {
-              finalType = 'auto';
-            }
-
-            // Apply special prefix stripping and dynamic section movement
-            const { cleanName, finalType: resolvedType } = cleanProductNameAndType(name, finalType);
-
+            const inferredType = inferProductTypeFromText(name, typeValue, categoryValue || currentCategory);
+            const { cleanName, finalType: resolvedType } = cleanProductNameAndType(name, inferredType);
             const targetCategory = categoryValue?.toString().trim() || (resolvedType === 'plumbing' && currentCategory === 'Загальне' ? 'Сантехніка' : currentCategory);
             const rawImg = imageValue?.toString()?.trim() || '';
-            const initialImg = rawImg;
 
-            productsToImport.push({
+            rawMappedProducts.push({
               name: cleanName,
               price: cleanPrice,
+              purchase_price: purchasePriceValue,
+              warehouse_location: warehouseLocationValue,
               category: targetCategory,
               description: descriptionValue?.toString() || (articleValue ? `Артикул: ${articleValue}` : ''),
-              image: initialImg,
-              image_url: initialImg,
-              stock: Number(stockValue) || 1,
+              image: rawImg,
+              image_url: rawImg,
+              stock: parseStockValue(stockValue),
               type: resolvedType,
               brand: brandValue?.toString() || '',
               article: articleValue?.toString() || ''
@@ -1790,20 +2814,30 @@ export const AdminPage: React.FC = () => {
           }
         });
 
-        if (productsToImport.length === 0) {
-          alert(`Знайдено 0 товарів. Перевірте формат таблиці (Назва, Ціна).`);
+        const { uniqueList, skippedDupes } = prepareNormalizedImportList(rawMappedProducts);
+
+        if (uniqueList.length === 0) {
+          setCatalogBanner({
+            type: 'error',
+            message: 'Знайдено 0 товарів. Перевірте, щоб у таблиці були колонки «Назва» та «Ціна продажу» (> 0).',
+          });
           setIsImporting(false);
           return;
         }
 
-        console.log('✅ Prepared products for import:', productsToImport.slice(0, 3));
-        setPendingProductsToImport(productsToImport);
+        setPendingProductsToImport(uniqueList);
+        setImportDedupeSkipped(skippedDupes);
+        setWipeBeforeImport(false);
+        setSkipExistingInDb(true);
         setIsConfirmingRegularImport(true);
-        setIsImporting(false); // Reset to allow button interaction again if needed
+        setIsImporting(false);
         if (fileInput) fileInput.value = '';
-      } catch (err) {
+      } catch (err: any) {
         console.error('Import error:', err);
-        alert('Помилка при зчитуванні файлу. Переконайтеся, що файл не захищений паролем.');
+        setCatalogBanner({
+          type: 'error',
+          message: `Помилка читання файлу: ${err?.message || 'переконайтеся, що файл не захищений паролем.'}`,
+        });
         setIsImporting(false);
       }
     };
@@ -1811,106 +2845,146 @@ export const AdminPage: React.FC = () => {
   };
 
   const executeRegularImport = async () => {
+    const hasSession = await ensureFirebaseAdminSession();
+    if (!hasSession) {
+      setCatalogBanner({
+        type: 'error',
+        message: 'Для імпорту товарів у Firestore увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).',
+      });
+      return;
+    }
+
     setIsConfirmingRegularImport(false);
-    
-    // Check cooldown
-    const now = Date.now();
-    if (now - lastErrorTimeRef.current < 30000) {
-      alert('Зачекайте 30 секунд перед наступною спробою (діє захист від помилок з\'єднання).');
+    setCatalogBanner(null);
+
+    const rawProductsToImport = pendingProductsToImport;
+    const { toImport: filteredForResume, skippedExisting } =
+      !wipeBeforeImport && skipExistingInDb
+        ? filterOutExistingProducts(rawProductsToImport)
+        : { toImport: rawProductsToImport, skippedExisting: 0 };
+
+    const productsToImport = filteredForResume;
+    const totalCount = productsToImport.length;
+
+    if (totalCount === 0) {
+      setCatalogBanner({
+        type: 'info',
+        message:
+          skippedExisting > 0
+            ? `Усі ${skippedExisting} товарів із цього файлу вже є в базі — довантажувати нічого не потрібно.`
+            : 'Список товарів для імпорту порожній.',
+      });
+      setPendingProductsToImport([]);
       return;
     }
 
     setIsImporting(true);
-    setImportStatus('Початок імпорту...');
-    setImportProgress(5);
-    
-    const productsToImport = pendingProductsToImport;
-    const totalCount = productsToImport.length;
-    
-    setImportProgress(10);
+    setImportProgress(2);
     setImportStats({ current: 0, total: totalCount });
+    setDeleteProgressStats({ current: 0, total: 0 });
     setShouldStopImport(false);
+    setShouldStopDeletion(false);
     stopImportRef.current = false;
-    setImportStatus(`Підготовка до імпорту ${totalCount} товарів (UPSERT)...`);
-    
-    // Final sanity check
-    if (totalCount === 0) {
-      alert('Помилка: Список товарів для імпорту порожній!');
-      setIsImporting(false);
-      return;
-    }
+    (window as any)._stopDeletionFlag = false;
 
-    console.log(`🚀 Starting high-volume import: ${totalCount} products. Using UPSERT on 'name'.`);
-    
     let importedCount = 0;
-    const batchSize = 100; // Increased for performance
-    
-    for (let i = 0; i < totalCount; i += batchSize) {
-      if (stopImportRef.current) {
-        setImportStatus('Імпорт зупинено користувачем');
-        break;
-      }
-      try {
-        setImportStatus(`Завантаження пачки ${Math.floor(i/batchSize) + 1}... (${i}/${totalCount})`);
-        const chunk = productsToImport.slice(i, i + batchSize);
-        
-        const batchData = chunk.map(p => ({
-          name: p.name || 'Без назви',
-          price: Number(p.price) || 0,
-          category: p.category || 'Інше',
-          description: p.description || '',
-          stock: Number(p.stock) || 0,
-          brand: p.brand || '',
-          article: p.article || '',
-          image_url: p.image_url || '',
-          type: p.type || 'auto'
-        }));
 
-        const { error } = await supabase
-          .from('products')
-          .insert(batchData);
-        
-        if (error) {
-          console.error(`❌ Batch ERROR at index ${i}:`, error);
-          
-          if (error.message?.includes('column') && error.message?.includes('does not exist')) {
-            const missingCol = error.message.match(/'([^']+)'/)?.[1] || 'невідома колонка';
-            alert(`ПОМИЛКА СТРУКТУРИ: Відсутня колонка "${missingCol}".`);
-            setIsImporting(false);
-            return;
-          }
-          
-          // Network errors during batch
-          if (error.message?.includes('Failed to fetch') || (error as any).status === 0) {
-            lastErrorTimeRef.current = Date.now();
-            throw new Error('Втрачено зв\'язок з сервером Supabase.');
-          }
-
-          throw new Error(error.message);
+    try {
+      if (wipeBeforeImport) {
+        setImportStatus('Очищення старого каталогу перед імпортом...');
+        const wipeRes = await wipeAllFirestoreProducts();
+        if (wipeRes.stopped) {
+          setCatalogBanner({
+            type: 'info',
+            message: 'Операцію зупинено під час очищення старого каталогу.',
+          });
+          setIsImporting(false);
+          return;
         }
-        
-        importedCount += chunk.length;
-        setImportStats(prev => ({ ...prev, current: importedCount }));
-        setImportProgress(Math.min(99, Math.round((importedCount / totalCount) * 100)));
-        
-      } catch (batchErr: any) {
-        console.error(`🛑 Import CRASH at index ${i}:`, batchErr);
-        alert(`ЗУПИНЕНО: ${batchErr.message}\n\nСпробуйте знову через 30 секунд.`);
-        setIsImporting(false);
-        return;
+        setDeleteProgressStats({ current: 0, total: 0 });
+        setImportProgress(5);
       }
-    }
 
-    setImportProgress(100);
-    setImportStatus('Імпорт успішно завершено!');
-    console.log('🏁 Import finished successfully.');
-    setTimeout(() => {
+      setImportStatus(`Завантаження ${totalCount} унікальних товарів у Firestore...`);
+      // 100 products per atomic batch = max 200 Firestore ops (100 public + 100 private), prevents throttling & memory spikes
+      const batchSize = 100;
+      const totalBatches = Math.ceil(totalCount / batchSize);
+
+      for (let i = 0; i < totalCount; i += batchSize) {
+        if (stopImportRef.current) {
+          setImportStatus('Імпорт зупинено користувачем');
+          break;
+        }
+        const batchNum = Math.floor(i / batchSize) + 1;
+        setImportStatus(`Завантаження пачки ${batchNum} з ${totalBatches} (${importedCount}/${totalCount})...`);
+        const chunk = productsToImport.slice(i, i + batchSize);
+
+        await insertProductChunkWithInternals(chunk);
+
+        importedCount += chunk.length;
+        setImportStats({ current: importedCount, total: totalCount });
+        setImportProgress(Math.min(99, Math.round((importedCount / totalCount) * 100)));
+
+        // Gentle pacing pause to keep Firestore WebChannel stable on large catalogs
+        if (i + batchSize < totalCount && !stopImportRef.current) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+
+      await invalidateProductsCache();
+      setImportProgress(100);
+      setImportStatus('Імпорт успішно завершено!');
+      setPendingProductsToImport([]);
+      setWipeBeforeImport(false);
+      await refreshAllData();
+
+      const parts: string[] = [];
+      if (skippedExisting > 0) parts.push(`пропущено ${skippedExisting} вже наявних`);
+      if (importDedupeSkipped > 0) parts.push(`пропущено ${importDedupeSkipped} дублів у файлі`);
+      const extraNote = parts.length > 0 ? ` (${parts.join(', ')})` : '';
+
+      setCatalogBanner({
+        type: 'success',
+        message: stopImportRef.current
+          ? `Імпорт зупинено: збережено ${importedCount} з ${totalCount} товарів. Завантажте файл ще раз, щоб довантажити решту без дублів.`
+          : `Готово! Імпортовано ${importedCount} товарів${extraNote}. Ціна закупівлі та місце на складі збережені в закритому розділі лише для вас.`,
+      });
+    } catch (batchErr: any) {
+      console.error('Import error:', batchErr);
+      const errMsg = String(batchErr?.message || '');
+      const errCode = String(batchErr?.code || '').toLowerCase();
+
+      if (importedCount > 0) {
+        await invalidateProductsCache().catch(() => {});
+        await refreshAllData().catch(() => {});
+      }
+
+      if (errMsg === 'IMPORT_ABORTED_BY_USER') {
+        setCatalogBanner({
+          type: 'info',
+          message: `Імпорт зупинено: збережено ${importedCount} з ${totalCount} товарів. Повторне завантаження файлу автоматично довантажить лише решту без дублів.`,
+        });
+      } else if (errCode.includes('resource-exhausted') || errMsg.toLowerCase().includes('quota') || errMsg === 'FIRESTORE_COMMIT_TIMEOUT') {
+        setCatalogBanner({
+          type: 'error',
+          message: `Завантаження зупинилось на ${importedCount} з ${totalCount} товарів (Firestore перевищив таймаут або денний ліміт 20 000 записів/добу). Уже додані товари збережені — просто завантажте файл ще раз пізніше, система автоматично довантажить лише решту ${totalCount - importedCount} шт без дублів.`,
+        });
+      } else {
+        setCatalogBanner({
+          type: 'error',
+          message: `Імпорт зупинено на ${importedCount} з ${totalCount} через помилку: ${errMsg || 'невідома помилка'}.`,
+        });
+      }
+    } finally {
       setIsImporting(false);
-      refreshAllData();
-    }, 1500);
+      setImportProgress(0);
+      setImportStatus('');
+      setDeleteProgressStats({ current: 0, total: 0 });
+    }
   };
 
   const handleSmartImport = async (file: File) => {
+    setCatalogBanner(null);
     setIsImporting(true);
     setImportProgress(0);
     setIsAiMapping(true);
@@ -1922,29 +2996,22 @@ export const AdminPage: React.FC = () => {
         if (!dataBuffer) throw new Error('Не вдалося прочитати файл');
 
         const workbook = XLSX.read(dataBuffer, { type: 'array' });
-        const targetSheetName = workbook.SheetNames[0];
-        const ws = workbook.Sheets[targetSheetName];
-        
-        // Get raw data to find headers
-        const rawData = XLSX.utils.sheet_to_json(ws, { header: 1, defval: "" }) as any[][];
-        
-        // Find a row that looks like a header (contains multiple columns with text)
-        const headerRowIndex = findHeaderRowIndex(rawData);
+        const { rows: data } = extractBestSheetRows(workbook);
 
-        const data = XLSX.utils.sheet_to_json(ws, { range: headerRowIndex, defval: "" }) as any[];
-        
         if (data.length === 0) {
-          alert('Файл порожній.');
+          setCatalogBanner({ type: 'error', message: 'Файл порожній.' });
           setIsImporting(false);
           setIsAiMapping(false);
           return;
         }
 
-        // Get mapping from AI
         const mapping = await getColumnMapping(data.slice(0, 10));
-        
+
         if (!mapping || !mapping.name) {
-          alert('Системі не вдалося автоматично розпізнати структуру файлу. Спробуйте звичайний імпорт.');
+          setCatalogBanner({
+            type: 'error',
+            message: 'Не вдалося автоматично розпізнати колонки. Спробуйте звичайний «Імпорт каталогу».',
+          });
           setIsImporting(false);
           setIsAiMapping(false);
           return;
@@ -1955,7 +3022,7 @@ export const AdminPage: React.FC = () => {
         setIsAiMapping(false);
       } catch (err) {
         console.error('Smart import error:', err);
-        alert('Помилка при аналізі файлу.');
+        setCatalogBanner({ type: 'error', message: 'Помилка при аналізі структури файлу.' });
         setIsImporting(false);
         setIsAiMapping(false);
       }
@@ -1966,13 +3033,18 @@ export const AdminPage: React.FC = () => {
   const executeSmartImport = async () => {
     if (!pendingImportData || !detectedMapping) return;
 
-    // Check connection first
-    const isConnected = await checkSupabaseConnection();
-    if (!isConnected) return;
+    const hasSession = await ensureFirebaseAdminSession();
+    if (!hasSession) {
+      setCatalogBanner({
+        type: 'error',
+        message: 'Для смарт-імпорту увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).',
+      });
+      return;
+    }
 
     try {
       let currentCategory = "Загальне";
-      const processedProducts: any[] = [];
+      const rawProducts: any[] = [];
 
       pendingImportData.forEach((p) => {
         const name = p[detectedMapping.name]?.toString().trim();
@@ -1981,16 +3053,15 @@ export const AdminPage: React.FC = () => {
         const price = p[detectedMapping.price];
         let cleanPrice = 0;
         if (typeof price === 'number') {
-          cleanPrice = price;
-        } else if (typeof price === 'string') {
+          cleanPrice = Math.round(price * 100) / 100;
+        } else if (typeof price === 'string' && price.trim() !== '') {
           const sanitized = price.replace(/[₴$€\s]/g, '').replace(',', '.');
-          cleanPrice = parseFloat(sanitized.replace(/[^0-9.]/g, ''));
+          cleanPrice = Math.round((parseFloat(sanitized.replace(/[^0-9.]/g, '')) || 0) * 100) / 100;
         }
 
-        // Recognition of Category Row
         const isCategoryMarker = name.startsWith('▶') || name.startsWith('►') || name.startsWith('•') || name.startsWith('⁃') || name.startsWith('>');
         const hasExplicitCategoryColumn = !!detectedMapping.category;
-        
+
         if (isCategoryMarker || (!hasExplicitCategoryColumn && name && (isNaN(cleanPrice) || cleanPrice <= 0))) {
           const potentialCat = name.replace(/^[▶►•⁃>\s]+/, '').trim();
           if (potentialCat.length > 2 && potentialCat.length < 100) {
@@ -1999,26 +3070,29 @@ export const AdminPage: React.FC = () => {
           }
         }
 
-        // If it's a product row
         if (name && !isNaN(cleanPrice) && cleanPrice > 0) {
-          const catVal = p[detectedMapping.category];
-          const descVal = p[detectedMapping.description];
-          const artVal = p[detectedMapping.article];
-          const brandVal = p[detectedMapping.brand];
-          const stockVal = p[detectedMapping.stock];
-          const imgVal = p[detectedMapping.image];
+          const catVal = detectedMapping.category ? p[detectedMapping.category] : undefined;
+          const typeVal = detectedMapping.type ? p[detectedMapping.type] : undefined;
+          const descVal = detectedMapping.description && detectedMapping.description !== detectedMapping.name ? p[detectedMapping.description] : undefined;
+          const artVal = detectedMapping.article ? p[detectedMapping.article] : undefined;
+          const brandVal = detectedMapping.brand ? p[detectedMapping.brand] : undefined;
+          const stockVal = detectedMapping.stock ? p[detectedMapping.stock] : undefined;
+          const imgVal = detectedMapping.image ? p[detectedMapping.image] : undefined;
+          const purchaseVal = detectedMapping.purchase_price ? p[detectedMapping.purchase_price] : undefined;
+          const warehouseVal = detectedMapping.warehouse_location ? p[detectedMapping.warehouse_location] : undefined;
 
-          let initialType = (currentCategory.toLowerCase().includes('сантехніка') || name.toLowerCase().includes('змішувач') || name.toLowerCase().includes('кран') || name.toLowerCase().includes('труб') || name.toLowerCase().includes('сифон')) ? 'plumbing' : 'auto';
-
+          const initialType = inferProductTypeFromText(name, typeVal, catVal || currentCategory);
           const { cleanName, finalType: resolvedType } = cleanProductNameAndType(name, initialType);
 
-          processedProducts.push({
+          rawProducts.push({
             name: cleanName,
             price: cleanPrice,
+            purchase_price: purchaseVal,
+            warehouse_location: warehouseVal,
             category: catVal?.toString().trim() || (resolvedType === 'plumbing' && currentCategory === 'Загальне' ? 'Сантехніка' : currentCategory),
             description: descVal?.toString() || (artVal ? `Артикул: ${artVal}` : ''),
             image_url: imgVal?.toString() || '',
-            stock: Number(stockVal) || 1,
+            stock: parseStockValue(stockVal),
             type: resolvedType,
             brand: brandVal?.toString() || '',
             article: artVal?.toString() || ''
@@ -2026,58 +3100,83 @@ export const AdminPage: React.FC = () => {
         }
       });
 
+      const { uniqueList: rawUniqueProducts, skippedDupes } = prepareNormalizedImportList(rawProducts);
+      const { toImport: processedProducts, skippedExisting } = filterOutExistingProducts(rawUniqueProducts);
+
       if (processedProducts.length === 0) {
-        alert('Не знайдено товарів за цією схемою.');
+        setCatalogBanner({
+          type: 'info',
+          message:
+            skippedExisting > 0
+              ? `Усі ${skippedExisting} товарів уже присутні в каталозі.`
+              : 'Не знайдено товарів за цією схемою.',
+        });
+        setPendingImportData(null);
+        setDetectedMapping(null);
         return;
       }
 
-    setImportProgress(0);
-    setImportStats({ current: 0, total: processedProducts.length });
-    setImportStatus('Готуємо дані для завантаження...');
-    setShouldStopImport(false);
-    stopImportRef.current = false;
-    
-    let importedCount = 0;
-    const batchSize = 50; 
+      setImportProgress(0);
+      setImportStats({ current: 0, total: processedProducts.length });
+      setDeleteProgressStats({ current: 0, total: 0 });
+      setImportStatus('Готуємо дані для завантаження в Firestore...');
+      setShouldStopImport(false);
+      stopImportRef.current = false;
 
-    for (let i = 0; i < processedProducts.length; i += batchSize) {
-      if (stopImportRef.current) {
-        setImportStatus('Імпорт зупинено користувачем');
-        console.warn('Smart import manually stopped.');
-        break;
-      }
-      try {
-        setImportStatus(`Завантаження пачки ${Math.floor(i/batchSize) + 1}...`);
-        const chunk = processedProducts.slice(i, i + batchSize);
-        const { error } = await supabase.from('products').insert(chunk);
-        if (error) {
-          console.error(`Smart batch error at ${i}:`, error);
-          throw new Error(`Помилка Supabase (пакет ${Math.floor(i/batchSize) + 1}): ${error.message}`);
+      let importedCount = 0;
+      const batchSize = 100;
+      const totalBatches = Math.ceil(processedProducts.length / batchSize);
+
+      for (let i = 0; i < processedProducts.length; i += batchSize) {
+        if (stopImportRef.current) {
+          setImportStatus('Імпорт зупинено користувачем');
+          break;
         }
-        
-        importedCount += chunk.length;
-        setImportStatus(`Оброблено ${importedCount} з ${processedProducts.length}...`);
-        setImportStats(prev => ({ ...prev, current: importedCount }));
-        setImportProgress(Math.min(100, Math.round(((i + chunk.length) / processedProducts.length) * 100)));
-        await new Promise(resolve => setTimeout(resolve, 200));
-      } catch (batchErr: any) {
-        console.error(`Smart batch FATAL at ${i}:`, batchErr);
-        alert(`КРИТИЧНА ПОМИЛКА: ${batchErr.message}`);
-        setIsImporting(false);
-        return;
-      }
-    }
+        const batchNum = Math.floor(i / batchSize) + 1;
+        setImportStatus(`Завантаження пачки ${batchNum} з ${totalBatches} (${importedCount}/${processedProducts.length})...`);
+        const chunk = processedProducts.slice(i, i + batchSize);
+        await insertProductChunkWithInternals(chunk);
 
-    setImportStatus('Імпорт завершено!');
-    alert(`Розумний імпорт завершено!\nУспішно додано: ${importedCount} товарів.`);
+        importedCount += chunk.length;
+        setImportStats({ current: importedCount, total: processedProducts.length });
+        setImportProgress(Math.min(100, Math.round((importedCount / processedProducts.length) * 100)));
+
+        if (i + batchSize < processedProducts.length && !stopImportRef.current) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+
+      await invalidateProductsCache();
       setPendingImportData(null);
       setDetectedMapping(null);
-    } catch (err) {
-      console.error('Final import error:', err);
-      alert('Помилка при завантаженні даних.');
+      await refreshAllData();
+
+      const notes: string[] = [];
+      if (skippedExisting > 0) notes.push(`пропущено ${skippedExisting} вже наявних`);
+      if (skippedDupes > 0) notes.push(`пропущено ${skippedDupes} дублів`);
+      const extraNote = notes.length > 0 ? ` (${notes.join(', ')})` : '';
+      setCatalogBanner({
+        type: 'success',
+        message: `Смарт-імпорт завершено! Додано ${importedCount} товарів${extraNote}. Приватні дані закупівлі та складу доступні тільки вам.`,
+      });
+    } catch (err: any) {
+      console.error('Final smart import error:', err);
+      const errMsg = String(err?.message || '');
+      await invalidateProductsCache().catch(() => {});
+      await refreshAllData().catch(() => {});
+      setCatalogBanner({
+        type: errMsg === 'IMPORT_ABORTED_BY_USER' ? 'info' : 'error',
+        message:
+          errMsg === 'IMPORT_ABORTED_BY_USER'
+            ? 'Смарт-імпорт зупинено. Уже додані товари збережені — повторний запуск довантажить решту без дублів.'
+            : errMsg === 'FIRESTORE_COMMIT_TIMEOUT'
+            ? 'Firestore перевищив час очікування або денний ліміт записів. Уже завантажені товари збережені — повторіть пізніше для довантаження решти.'
+            : `Помилка смарт-імпорту: ${errMsg || 'невідома помилка'}`,
+      });
     } finally {
       setIsImporting(false);
       setImportProgress(0);
+      setImportStatus('');
     }
   };
 
@@ -2093,7 +3192,10 @@ export const AdminPage: React.FC = () => {
           >
             <Menu size={22} />
           </button>
-          <span className="text-xl font-black text-blue-600 tracking-tight">AdminPanel</span>
+          <div className="flex items-center gap-2">
+            <BrandLogo variant="full" surface="light" imgClassName="h-5 w-auto" />
+            <span className="text-[10px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-blue-50 text-blue-600">Admin</span>
+          </div>
         </div>
         <div className="flex items-center space-x-2">
           <span className="flex h-2.5 w-2.5 relative">
@@ -2207,10 +3309,13 @@ export const AdminPage: React.FC = () => {
               animate={{ x: 0 }}
               exit={{ x: '-100%' }}
               transition={{ type: 'spring', damping: 25, stiffness: 200 }}
-              className="fixed inset-y-0 left-0 w-72 bg-white z-[150] p-6 flex flex-col shadow-2xl md:hidden"
+              className="fixed inset-y-0 left-0 w-72 bg-white z-[150] p-6 flex flex-col shadow-2xl md:hidden overflow-y-auto"
             >
               <div className="flex items-center justify-between mb-8 pb-4 border-b border-gray-100">
-                <div className="text-2xl font-black text-blue-600">AdminPanel</div>
+                <div className="flex items-center gap-2">
+                  <BrandLogo variant="full" surface="light" imgClassName="h-[22px] w-auto" />
+                  <span className="text-[10px] font-black uppercase tracking-wider px-1.5 py-0.5 rounded bg-blue-50 text-blue-600">Admin</span>
+                </div>
                 <button 
                   onClick={() => setIsMobileMenuOpen(false)} 
                   className="p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-50 rounded-xl transition-all"
@@ -2311,8 +3416,11 @@ export const AdminPage: React.FC = () => {
       </AnimatePresence>
 
       {/* Desktop Sidebar (Persistent) */}
-      <aside className="hidden md:flex w-64 bg-white border-r border-gray-200 p-6 flex-col shrink-0 min-h-screen sticky top-0 h-screen">
-        <div className="text-2xl font-black text-blue-600 mb-12 tracking-tight">AdminPanel</div>
+      <aside className="hidden md:flex w-64 bg-white border-r border-gray-200 p-6 flex-col shrink-0 min-h-screen sticky top-0 h-screen overflow-y-auto">
+        <div className="mb-10 flex flex-col gap-1.5">
+          <BrandLogo variant="full" surface="light" imgClassName="h-6 w-auto" />
+          <span className="text-[11px] font-bold uppercase tracking-widest text-slate-400">Панель керування</span>
+        </div>
         <nav className="space-y-2 flex-1">
           <button 
             onClick={() => setActiveTab('dashboard')}
@@ -2419,26 +3527,47 @@ export const AdminPage: React.FC = () => {
                 Система автоматично визначила відповідність полів. Перевірте колонки:
               </p>
               
-              <div className="space-y-3 mb-8">
-                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg">
+              <div className="space-y-2.5 mb-6">
+                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg text-sm">
                   <span className="text-gray-500">Назва:</span>
                   <span className="font-medium">{detectedMapping.name || 'Не знайдено'}</span>
                 </div>
-                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg">
-                  <span className="text-gray-500">Ціна:</span>
+                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg text-sm">
+                  <span className="text-gray-500">Ціна продажу (на сайті):</span>
                   <span className="font-medium">{detectedMapping.price || 'Не знайдено'}</span>
                 </div>
-                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg">
+                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg text-sm">
+                  <span className="text-gray-500">Розділ (Авто / Сантехніка):</span>
+                  <span className="font-medium">{detectedMapping.type || 'Автовизначення'}</span>
+                </div>
+                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg text-sm">
                   <span className="text-gray-500">Категорія:</span>
                   <span className="font-medium">{detectedMapping.category || 'Не знайдено'}</span>
                 </div>
-                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg">
+                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg text-sm">
                   <span className="text-gray-500">Артикул:</span>
                   <span className="font-medium">{detectedMapping.article || 'Не знайдено'}</span>
                 </div>
-                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg">
+                <div className="flex justify-between p-2 bg-gray-50 dark:bg-gray-900/50 rounded-lg text-sm">
                   <span className="text-gray-500">Фото (URL):</span>
                   <span className="font-medium">{detectedMapping.image || 'Не знайдено'}</span>
+                </div>
+                <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                    <Lock size={12} />
+                    <span>Приватні поля (тільки адмін)</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-amber-900/80 dark:text-amber-200/80">Ціна закупівлі:</span>
+                    <span className="font-bold text-amber-950 dark:text-amber-100">{detectedMapping.purchase_price || 'Не знайдено'}</span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-amber-900/80 dark:text-amber-200/80">Місце на складі:</span>
+                    <span className="font-bold text-amber-950 dark:text-amber-100">{detectedMapping.warehouse_location || 'Не знайдено'}</span>
+                  </div>
+                  <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 leading-snug pt-0.5">
+                    Ці дві колонки зберігаються окремо і повністю приховані від покупців на сайті.
+                  </p>
                 </div>
               </div>
 
@@ -2479,27 +3608,118 @@ export const AdminPage: React.FC = () => {
                 <Upload size={24} />
                 <h3 className="text-xl font-bold">Підтвердження імпорту</h3>
               </div>
-              
-              <p className="text-gray-600 dark:text-gray-400 mb-6 font-medium">
-                Знайдено <span className="font-black text-gray-900 dark:text-white px-2 py-1 bg-blue-50 dark:bg-blue-900/30 rounded-lg">{pendingProductsToImport.length}</span> товарів. Ви готові розпочати заповнення бази даних?
-              </p>
-              
+
+              <div className="space-y-3 mb-5">
+                <p className="text-gray-600 dark:text-gray-400 font-medium text-sm">
+                  Підготовлено <span className="font-black text-gray-900 dark:text-white px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 rounded-lg">{pendingProductsToImport.length}</span> унікальних товарів до завантаження в Firestore.
+                </p>
+
+                <div className="grid grid-cols-4 gap-2 text-center bg-gray-50 dark:bg-gray-900/50 p-3 rounded-xl border border-gray-100 dark:border-gray-700">
+                  <div>
+                    <div className="text-[10px] font-bold text-gray-400 uppercase">Авто</div>
+                    <div className="text-sm font-black text-blue-600">
+                      {pendingProductsToImport.filter((p) => p.type !== 'plumbing').length}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold text-gray-400 uppercase">Сантехніка</div>
+                    <div className="text-sm font-black text-indigo-600">
+                      {pendingProductsToImport.filter((p) => p.type === 'plumbing').length}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold text-gray-400 uppercase">Категорій</div>
+                    <div className="text-sm font-black text-purple-600">
+                      {new Set(pendingProductsToImport.map((p) => p.category).filter(Boolean)).size}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-bold text-gray-400 uppercase">З фото</div>
+                    <div className="text-sm font-black text-emerald-600">
+                      {pendingProductsToImport.filter((p) => Boolean(p.image_url)).length}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 space-y-2">
+                  <div className="flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                    <Lock size={12} />
+                    <span>Тільки для адміна (на сайті приховано)</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-center">
+                    <div className="bg-white/80 dark:bg-gray-900/40 rounded-lg py-1.5 px-2 border border-amber-200/70">
+                      <div className="text-[10px] font-bold text-amber-700/80 uppercase">Ціна закупівлі</div>
+                      <div className="text-sm font-black text-amber-900 dark:text-amber-200">
+                        {pendingProductsToImport.filter((p) => p._privatePurchasePrice !== null && p._privatePurchasePrice !== undefined).length}
+                      </div>
+                    </div>
+                    <div className="bg-white/80 dark:bg-gray-900/40 rounded-lg py-1.5 px-2 border border-amber-200/70">
+                      <div className="text-[10px] font-bold text-amber-700/80 uppercase">Місце на складі</div>
+                      <div className="text-sm font-black text-amber-900 dark:text-amber-200">
+                        {pendingProductsToImport.filter((p) => Boolean(p._privateWarehouseLocation)).length}
+                      </div>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-amber-800/85 dark:text-amber-300/85 leading-snug">
+                    Закупівельна ціна та складське місце зберігаються в закритій колекції — бачите їх лише ви в адмінці.
+                  </p>
+                </div>
+
+                {importDedupeSkipped > 0 && (
+                  <div className="text-xs font-semibold text-amber-700 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl">
+                    Автоматично пропущено {importDedupeSkipped} дублів усередині файлу.
+                  </div>
+                )}
+
+                {totalProductsCount > 0 && !wipeBeforeImport && (() => {
+                  const { toImport, skippedExisting } = filterOutExistingProducts(pendingProductsToImport);
+                  return (
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl border border-emerald-200 bg-emerald-50/75 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={skipExistingInDb}
+                        onChange={(e) => setSkipExistingInDb(e.target.checked)}
+                        className="mt-0.5 rounded border-emerald-300 text-emerald-600 focus:ring-emerald-500"
+                      />
+                      <span className="text-xs font-bold text-emerald-900 leading-snug">
+                        Пропустити вже наявні в базі ({skippedExisting} шт) — довантажити лише відсутні ({toImport.length} шт)
+                      </span>
+                    </label>
+                  );
+                })()}
+
+                {totalProductsCount > 0 && (
+                  <label className="flex items-start gap-2.5 p-3 rounded-xl border border-red-200 bg-red-50/70 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={wipeBeforeImport}
+                      onChange={(e) => setWipeBeforeImport(e.target.checked)}
+                      className="mt-0.5 rounded border-red-300 text-red-600 focus:ring-red-500"
+                    />
+                    <span className="text-xs font-bold text-red-800 leading-snug">
+                      Очистити старі товари ({totalProductsCount} шт) перед імпортом нового прайсу
+                    </span>
+                  </label>
+                )}
+              </div>
+
               <div className="flex gap-3">
                 <button
                   onClick={() => {
                     setIsConfirmingRegularImport(false);
                     setPendingProductsToImport([]);
+                    setWipeBeforeImport(false);
                     setIsImporting(false);
                   }}
-                  className="flex-1 px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors font-bold text-gray-500"
+                  className="flex-1 px-4 py-3 border border-gray-200 dark:border-gray-700 rounded-xl hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors font-bold text-gray-500 cursor-pointer"
                 >
                   Скасувати
                 </button>
                 <button
                   onClick={executeRegularImport}
-                  className="flex-1 px-4 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all font-bold shadow-lg shadow-blue-200 active:scale-95"
+                  className="flex-1 px-4 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all font-bold shadow-lg shadow-blue-200 active:scale-95 cursor-pointer"
                 >
-                  Почати завантаження
+                  Почати імпорт
                 </button>
               </div>
             </motion.div>
@@ -2589,7 +3809,7 @@ export const AdminPage: React.FC = () => {
                       Закрити
                     </button>
                     <a
-                      href="https://console.firebase.google.com/project/gen-lang-client-0044196245/firestore/databases/ai-studio-a1397c94-22c3-43d3-a78f-5805b37e46e3/data?openUpgradeDialog=true"
+                      href={getFirestoreConsoleUrl()}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="px-4 py-2.5 bg-amber-500 text-white rounded-xl text-xs font-bold hover:bg-amber-600"
@@ -2754,6 +3974,12 @@ export const AdminPage: React.FC = () => {
         )}
       </AnimatePresence>
 
+      <AdminPhotoMaintenanceModal
+        isOpen={photoMaintenanceOpen}
+        onClose={() => setPhotoMaintenanceOpen(false)}
+        onCompleted={refreshAllData}
+      />
+
       <AnimatePresence>
         {isConfirmingDeleteAll && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
@@ -2773,32 +3999,38 @@ export const AdminPage: React.FC = () => {
               <div className="absolute top-4 right-4">
                 <button 
                   onClick={() => setIsConfirmingDeleteAll(false)}
-                  className="p-2 text-gray-400 hover:text-gray-600 transition-colors"
+                  className="p-2 text-gray-400 hover:text-gray-600 transition-colors cursor-pointer"
                 >
                   <X size={20} />
                 </button>
               </div>
               
               <div className="flex flex-col items-center text-center">
-                <div className="w-16 h-16 bg-red-50 text-red-500 rounded-2xl flex items-center justify-center mb-6">
+                <div className="w-16 h-16 bg-red-50 text-red-500 rounded-2xl flex items-center justify-center mb-5">
                   <AlertTriangle size={32} />
                 </div>
                 
-                <h3 className="text-2xl font-black text-gray-900 mb-2">Видалити ВСЕ?</h3>
-                <p className="text-gray-500 mb-8">
-                  Ви збираєтеся видалити <span className="font-bold text-gray-900">ВСІ товари ({totalProductsCount})</span>. Цю дію неможливо буде скасувати.
+                <h3 className="text-2xl font-black text-gray-900 mb-2">Очистити весь каталог?</h3>
+                <p className="text-sm text-gray-500 mb-4 leading-relaxed">
+                  Буде безповоротно видалено <span className="font-bold text-gray-900">ВСІ товари ({totalProductsCount})</span> із Firestore та очищено всі локальні кеші. Після цього сайт буде готовий до чистого імпорту нового прайсу.
                 </p>
+
+                {!isFirebaseAdminSignedIn() && (
+                  <div className="w-full mb-5 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-800 font-semibold">
+                    Потрібен вхід через Google-акаунт адміністратора (vajopyrto@gmail.com) — при натисканні відкриється вікно авторизації.
+                  </div>
+                )}
                 
-                <div className="flex w-full space-x-4">
+                <div className="flex w-full space-x-3 mt-2">
                   <button
                     onClick={() => setIsConfirmingDeleteAll(false)}
-                    className="flex-1 py-4 bg-gray-100 text-gray-600 rounded-2xl font-bold hover:bg-gray-200 transition-all"
+                    className="flex-1 py-3.5 bg-gray-100 text-gray-600 rounded-2xl font-bold hover:bg-gray-200 transition-all cursor-pointer"
                   >
                     Скасувати
                   </button>
                   <button
                     onClick={handleDeleteAllProducts}
-                    className="flex-1 py-4 bg-red-500 text-white rounded-2xl font-bold shadow-lg shadow-red-200 hover:bg-red-600 transition-all"
+                    className="flex-1 py-3.5 bg-red-600 text-white rounded-2xl font-bold shadow-lg shadow-red-200 hover:bg-red-700 transition-all cursor-pointer"
                   >
                     Видалити все
                   </button>
@@ -2944,8 +4176,9 @@ export const AdminPage: React.FC = () => {
                 <div className="flex items-center space-x-2 sm:space-x-3">
                   <button 
                     type="button"
+                    disabled={isSavingProduct}
                     onClick={() => setEditingProduct(null)}
-                    className="sm:hidden p-2 bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400 active:scale-95 rounded-xl transition-all"
+                    className="sm:hidden p-2 bg-gray-50 dark:bg-gray-800 text-gray-500 dark:text-gray-400 active:scale-95 rounded-xl transition-all disabled:opacity-40"
                   >
                     <X size={18} />
                   </button>
@@ -2958,19 +4191,29 @@ export const AdminPage: React.FC = () => {
                   <button 
                     type="submit"
                     form="edit-product-form"
-                    className="sm:hidden bg-blue-600 text-white px-4 py-2 rounded-xl text-xs font-black shadow-md shadow-blue-600/10 active:scale-95 transition-all animate-none"
+                    disabled={isSavingProduct}
+                    className="sm:hidden bg-blue-600 disabled:bg-blue-400 text-white px-4 py-2 rounded-xl text-xs font-black shadow-md shadow-blue-600/10 active:scale-95 transition-all inline-flex items-center gap-1.5"
                   >
-                    Оновити
+                    {isSavingProduct && <Loader2 size={13} className="animate-spin" />}
+                    <span>{isSavingProduct ? 'Збереження...' : 'Оновити'}</span>
                   </button>
                   <button 
                     type="button"
+                    disabled={isSavingProduct}
                     onClick={() => setEditingProduct(null)}
-                    className="hidden sm:block p-2 sm:p-3 bg-gray-50 dark:bg-gray-800 text-gray-400 hover:text-gray-600 dark:hover:text-white rounded-2xl transition-all hover:rotate-90"
+                    className="hidden sm:block p-2 sm:p-3 bg-gray-50 dark:bg-gray-800 text-gray-400 hover:text-gray-600 dark:hover:text-white rounded-2xl transition-all hover:rotate-90 disabled:opacity-40"
                   >
                     <X size={20} />
                   </button>
                 </div>
               </div>
+
+              {productSaveError && (
+                <div className="mx-5 sm:mx-10 mt-3 flex items-start gap-2 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-semibold px-4 py-3 rounded-2xl">
+                  <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                  <span>{productSaveError}</span>
+                </div>
+              )}
 
               <form id="edit-product-form" onSubmit={handleUpdateProduct} className="flex-1 overflow-y-auto pb-24 sm:pb-0">
                 <div className="p-5 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-10">
@@ -3048,7 +4291,7 @@ export const AdminPage: React.FC = () => {
                           </select>
                         </div>
                         <div className="space-y-1.5">
-                          <label className="text-xs sm:text-sm font-black text-gray-700 dark:text-gray-300">Ціна (грн)</label>
+                          <label className="text-xs sm:text-sm font-black text-gray-700 dark:text-gray-300">Ціна продажу (грн)</label>
                           <div className="relative">
                             <input 
                               type="number"
@@ -3083,6 +4326,58 @@ export const AdminPage: React.FC = () => {
                         placeholder="Наприклад: 123-ABC"
                       />
                     </div>
+
+                    {/* Admin-Only Private Fields (Purchase Price & Warehouse Location) */}
+                    <div className="bg-amber-50/80 dark:bg-amber-950/25 border border-amber-200/90 dark:border-amber-800/60 rounded-2xl p-4 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-amber-800 dark:text-amber-300">
+                          <Lock size={13} />
+                          <span className="text-[11px] font-black uppercase tracking-wider">Тільки для адміна (на сайті приховано)</span>
+                        </div>
+                        {(() => {
+                          const buyPrice = sanitizePurchasePrice(editingInternal.purchase_price);
+                          const sellPrice = Number(editingProduct.price) || 0;
+                          if (buyPrice === null) return null;
+                          const profit = Math.round((sellPrice - buyPrice) * 100) / 100;
+                          const marginPct = buyPrice > 0 ? Math.round(((sellPrice - buyPrice) / buyPrice) * 100) : null;
+                          return (
+                            <span className={`text-[11px] font-black px-2 py-0.5 rounded-lg ${profit >= 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                              Прибуток: {profit >= 0 ? '+' : ''}{profit} грн{marginPct !== null ? ` (${marginPct >= 0 ? '+' : ''}${marginPct}%)` : ''}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <label className="text-xs font-black text-amber-900 dark:text-amber-200">Ціна закупівлі (грн)</label>
+                          <div className="relative">
+                            <input
+                              type="number"
+                              step="0.01"
+                              min="0"
+                              value={editingInternal.purchase_price}
+                              onChange={e => setEditingInternal({ ...editingInternal, purchase_price: e.target.value })}
+                              placeholder="Не вказано"
+                              className="w-full bg-white dark:bg-gray-900 border border-amber-200 dark:border-amber-800 rounded-xl pl-3.5 pr-8 py-2.5 focus:outline-none focus:ring-2 focus:ring-amber-400/30 font-bold text-amber-950 dark:text-amber-100 text-xs sm:text-sm"
+                            />
+                            <span className="absolute right-3 top-1/2 -translate-y-1/2 font-bold text-amber-500 text-xs">₴</span>
+                          </div>
+                        </div>
+                        <div className="space-y-1">
+                          <label className="text-xs font-black text-amber-900 dark:text-amber-200 flex items-center gap-1">
+                            <MapPin size={12} />
+                            <span>Місце на складі</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={editingInternal.warehouse_location}
+                            onChange={e => setEditingInternal({ ...editingInternal, warehouse_location: e.target.value })}
+                            placeholder="Наприклад: Стелаж А-1, полиця 2"
+                            className="w-full bg-white dark:bg-gray-900 border border-amber-200 dark:border-amber-800 rounded-xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-amber-400/30 font-semibold text-gray-900 dark:text-white text-xs sm:text-sm"
+                          />
+                        </div>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Right Column: Media Preview */}
@@ -3093,37 +4388,12 @@ export const AdminPage: React.FC = () => {
                     </div>
 
                     <div className="bg-gray-50 dark:bg-gray-800 rounded-3xl p-4 sm:p-6 border border-gray-100 dark:border-gray-700 space-y-4 sm:space-y-6">
-                      <div className="bg-white dark:bg-gray-900 rounded-2xl overflow-hidden shadow-inner border border-gray-200 dark:border-gray-700">
-                        {editingProduct.image ? (
-                          <div className="space-y-3 p-3">
-                            <div className="aspect-square bg-gray-50 dark:bg-gray-950 rounded-xl overflow-hidden flex items-center justify-center border border-gray-100 dark:border-gray-800 mb-2">
-                              <img 
-                                src={getFirstImage(editingProduct.image)} 
-                                alt="Preview" 
-                                className="w-full h-full object-contain"
-                                referrerPolicy="no-referrer"
-                                onError={(e) => {
-                                  (e.target as HTMLImageElement).src = 'https://via.placeholder.com/400?text=Invalid+URL';
-                                }}
-                              />
-                            </div>
-                            {splitImages(editingProduct.image).length > 1 && (
-                              <div className="flex flex-wrap gap-1.5">
-                                {splitImages(editingProduct.image).map((url, i) => (
-                                  <div key={url} className="w-10 h-10 rounded-lg bg-gray-100 overflow-hidden border border-gray-250 flex-shrink-0">
-                                    <img src={url} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                                  </div>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="text-center py-10 px-4 space-y-2">
-                            <Upload size={36} className="mx-auto text-gray-300" />
-                            <p className="text-xs text-gray-400 font-bold">Немає зображення</p>
-                          </div>
-                        )}
-                      </div>
+                      <ProductImagePreview
+                        product={editingProduct}
+                        onAssignAutoFallback={(fallbackUrl) =>
+                          setEditingProduct({ ...editingProduct, image: fallbackUrl })
+                        }
+                      />
 
                       <div className="space-y-1.5">
                         <div className="flex justify-between items-center">
@@ -3140,6 +4410,7 @@ export const AdminPage: React.FC = () => {
                         </div>
                         <MultiImageUploader 
                           imagesString={editingProduct.image || ''}
+                          productId={editingProduct.id}
                           onChange={(newVal) => setEditingProduct({...editingProduct, image: newVal})}
                         />
                       </div>
@@ -3151,16 +4422,19 @@ export const AdminPage: React.FC = () => {
                 <div className="hidden sm:flex px-5 sm:px-10 py-4 sm:py-5 bg-gray-50 dark:bg-gray-800/50 border-t border-gray-100 dark:border-gray-850 flex-col sm:flex-row justify-end items-stretch sm:items-center gap-2 sm:space-x-4 sticky bottom-0 z-10 backdrop-blur-md shrink-0">
                   <button 
                     type="button" 
+                    disabled={isSavingProduct}
                     onClick={() => setEditingProduct(null)} 
-                    className="px-6 py-2.5 sm:py-4 font-black text-gray-500 hover:text-gray-900 dark:hover:text-white transition-colors text-xs sm:text-sm order-2 sm:order-1 text-center bg-gray-100 sm:bg-transparent rounded-xl"
+                    className="px-6 py-2.5 sm:py-4 font-black text-gray-500 hover:text-gray-900 dark:hover:text-white transition-colors text-xs sm:text-sm order-2 sm:order-1 text-center bg-gray-100 sm:bg-transparent rounded-xl disabled:opacity-40"
                   >
                     Скасувати
                   </button>
                   <button 
                     type="submit" 
-                    className="bg-blue-600 text-white px-8 sm:px-10 py-3 sm:py-4 rounded-xl sm:rounded-2xl font-black shadow-lg shadow-blue-600/10 hover:bg-blue-700 transition-all active:scale-95 text-xs sm:text-sm order-1 sm:order-2"
+                    disabled={isSavingProduct}
+                    className="bg-blue-600 disabled:bg-blue-400 text-white px-8 sm:px-10 py-3 sm:py-4 rounded-xl sm:rounded-2xl font-black shadow-lg shadow-blue-600/10 hover:bg-blue-700 transition-all active:scale-95 text-xs sm:text-sm order-1 sm:order-2 inline-flex items-center justify-center gap-2"
                   >
-                    Оновити товар
+                    {isSavingProduct && <Loader2 size={16} className="animate-spin" />}
+                    <span>{isSavingProduct ? 'Збереження...' : 'Оновити товар'}</span>
                   </button>
                 </div>
               </form>
@@ -3362,7 +4636,7 @@ export const AdminPage: React.FC = () => {
       </AnimatePresence>
 
       {/* Main Content */}
-      <main className="flex-1 p-4 sm:p-6 lg:p-12 overflow-y-auto max-w-full">
+      <main className="flex-1 min-w-0 p-4 sm:p-6 lg:p-12 overflow-x-hidden max-w-full">
         {activeTab === 'dashboard' && (
           <div className="space-y-6 sm:space-y-12">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3426,8 +4700,9 @@ export const AdminPage: React.FC = () => {
                       <div className="flex items-center space-x-3 min-w-0">
                         <div className="w-10 h-10 bg-white rounded-lg overflow-hidden border border-red-100 flex-shrink-0">
                           <img 
-                            src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                            src={getSanitizedProductImage(p)} 
                             className="w-full h-full object-cover" 
+                            referrerPolicy="no-referrer"
                             onError={(e) => { (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id); }}
                           />
                         </div>
@@ -3452,42 +4727,76 @@ export const AdminPage: React.FC = () => {
                 <div>
                   <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight flex items-center gap-2">
                     <span>Управління товарами</span>
-                    <span className="text-xs font-black bg-blue-100 text-blue-700 px-2.5 py-1 rounded-full">{products.length} шт</span>
+                    <span className="text-xs font-black bg-blue-100 text-blue-700 px-2.5 py-1 rounded-full">{totalProductsCount || products.length} шт</span>
                   </h1>
-                  <p className="text-xs text-gray-400 mt-1 font-semibold">Додавайте, редагуйте та керуйте товарами наживо</p>
+                  <p className="text-xs text-gray-400 mt-1 font-semibold">Очищення бази, імпорт нового прайсу (XLSX/CSV/JSON) та керування каталогом</p>
                 </div>
                 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <label className={`flex items-center justify-center space-x-1.5 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl font-black transition-all text-xs shadow-md shadow-emerald-600/20 active:scale-95 cursor-pointer ${isImporting ? 'opacity-50 pointer-events-none' : ''}`}>
+                    <Upload size={15} />
+                    <span>{isImporting ? `Обробка ${importProgress}%` : 'Імпорт каталогу'}</span>
+                    <input type="file" accept=".xlsx,.xls,.csv,.json" onChange={handleImportExcel} className="hidden" disabled={isImporting} />
+                  </label>
+
+                  <button 
+                    onClick={async () => {
+                      try {
+                        const { count } = await supabase
+                          .from('products')
+                          .select('*', { count: 'exact', head: true });
+                        if (count !== null) setTotalProductsCount(count);
+                      } catch {}
+                      setIsConfirmingDeleteAll(true);
+                    }}
+                    type="button"
+                    className="flex items-center justify-center space-x-1.5 bg-red-600 hover:bg-red-700 text-white px-3.5 py-2.5 rounded-xl text-xs font-black shadow-md shadow-red-600/20 active:scale-95 transition-all cursor-pointer"
+                    title="Повністю очистити весь каталог товарів перед новим імпортом"
+                  >
+                    <Trash2 size={15} />
+                    <span>Очистити весь каталог</span>
+                  </button>
+
                   <button 
                     onClick={handleScanDuplicates}
                     type="button"
-                    className="flex items-center justify-center space-x-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3.5 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                    className="flex items-center justify-center space-x-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 px-3 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
                     title="Знайти та видалити повторні товари в базі"
                   >
-                    <Trash2 size={15} />
-                    <span>Видалити дублікати</span>
+                    <Trash2 size={14} />
+                    <span>Дублікати</span>
+                  </button>
+
+                  <button 
+                    onClick={() => setPhotoMaintenanceOpen(true)}
+                    type="button"
+                    className="flex items-center justify-center space-x-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 px-3 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                    title="Сканувати колекцію products на ідентичні фото-масиви та очистити посилання (Merge Duplicates)"
+                  >
+                    <GitMerge size={14} />
+                    <span>Фото-дублі</span>
                   </button>
 
                   <button 
                     onClick={() => setActiveTab('ai_photos')}
-                    className="flex items-center justify-center space-x-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white px-4 py-2.5 rounded-xl font-black transition-all text-xs sm:text-sm shadow-md shadow-orange-500/20 active:scale-95 cursor-pointer"
+                    className="flex items-center justify-center space-x-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white px-3.5 py-2.5 rounded-xl font-black transition-all text-xs shadow-md shadow-orange-500/20 active:scale-95 cursor-pointer"
                     title="Швидкий аналіз фотографій та якості товарів"
                   >
-                    <Sparkles size={16} className="text-amber-200" />
-                    <span>Аналіз</span>
+                    <Sparkles size={15} className="text-amber-200" />
+                    <span>AI Фото</span>
                   </button>
 
                   <button 
                     onClick={() => setIsAddingProduct(true)}
-                    className="flex-1 sm:flex-none flex items-center justify-center space-x-2 bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold transition-all text-xs sm:text-sm shadow-md shadow-blue-600/10 active:scale-95"
+                    className="flex items-center justify-center space-x-1.5 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2.5 rounded-xl font-bold transition-all text-xs shadow-md shadow-blue-600/10 active:scale-95 cursor-pointer"
                   >
-                    <Plus size={16} />
-                    <span>Додати товар</span>
+                    <Plus size={15} />
+                    <span>Додати</span>
                   </button>
                   
                   <button 
                     onClick={() => setShowDbOps(!showDbOps)}
-                    className={`flex items-center justify-center space-x-1.5 px-4 py-2.5 rounded-xl text-xs font-black border transition-all ${
+                    className={`flex items-center justify-center space-x-1.5 px-3.5 py-2.5 rounded-xl text-xs font-black border transition-all cursor-pointer ${
                       showDbOps 
                         ? 'bg-purple-50 text-purple-700 border-purple-200 shadow-sm' 
                         : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
@@ -3499,12 +4808,42 @@ export const AdminPage: React.FC = () => {
                 </div>
               </div>
 
+              {catalogBanner && (
+                <div
+                  className={`p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-xs font-bold ${
+                    catalogBanner.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : catalogBanner.type === 'error'
+                      ? 'bg-red-50 border-red-200 text-red-900'
+                      : 'bg-blue-50 border-blue-200 text-blue-900'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {catalogBanner.type === 'success' ? (
+                      <ShieldCheck size={16} className="text-emerald-600 shrink-0" />
+                    ) : catalogBanner.type === 'error' ? (
+                      <AlertTriangle size={16} className="text-red-600 shrink-0" />
+                    ) : (
+                      <Package size={16} className="text-blue-600 shrink-0" />
+                    )}
+                    <span>{catalogBanner.message}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogBanner(null)}
+                    className="p-1 rounded-lg hover:bg-black/5 shrink-0 cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
+
               {/* Search & Refresh Row */}
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
                   <input 
                     type="text"
-                    placeholder="Пошук за назвою або артикулом..."
+                    placeholder="Пошук за назвою, артикулом або місцем на складі..."
                     value={productSearch}
                     onChange={(e) => setProductSearch(e.target.value)}
                     className="pl-9 pr-4 py-2.5 bg-gray-50/50 hover:bg-gray-50 border border-gray-200 focus:bg-white rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 w-full text-xs sm:text-sm font-semibold transition-all placeholder:text-gray-400"
@@ -3553,45 +4892,71 @@ export const AdminPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Missing photos auto-fill banner */}
-              {products.some(p => {
-                const raw = (p.image || (p as any).image_url || '').trim();
-                return !raw || raw.includes('placeholder') || raw.includes('picsum');
-              }) && (
-                <div className="bg-emerald-50/90 border border-emerald-200/80 p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-slide-in shadow-xs">
-                  <div className="flex items-start gap-3">
-                    <Sparkles className="text-emerald-600 shrink-0 mt-0.5" size={18} />
-                    <div className="space-y-1">
-                      <h4 className="text-xs font-black text-emerald-950 uppercase tracking-wider">
-                        Знайдено товари без фотографій ({products.filter(p => {
-                          const raw = (p.image || (p as any).image_url || '').trim();
-                          return !raw || raw.includes('placeholder') || raw.includes('picsum');
-                        }).length} шт)
-                      </h4>
-                      <p className="text-[11px] text-emerald-800 font-medium">
-                        Товари без фотографій можна миттєво забезпечити якісними студійними фото деталі точно по назві (шайби, болти, фільтри тощо).
-                      </p>
+              {/* Missing / problematic photos auto-fill banner */}
+              {(() => {
+                const freqMap = new Map<string, number>();
+                products.forEach((p) => {
+                  const raw = ((p as any).raw_image_url ?? p.image_url ?? '').trim();
+                  const first = splitProductImageUrls(raw)[0] || raw;
+                  const norm = normalizeImageUrl(first);
+                  if (norm) freqMap.set(norm, (freqMap.get(norm) || 0) + 1);
+                });
+                const rotMap = new Map(freqMap);
+                const emptyApproved = new Set<string>();
+                const problemCount = products.filter((p) => {
+                  const raw = ((p as any).raw_image_url ?? p.image_url ?? '').trim();
+                  if (!raw || isWatermarkedOrBadPhoto(raw, p.name || '')) return true;
+                  const audit = auditProductPhoto(
+                    {
+                      id: String(p.id),
+                      name: p.name || '',
+                      category: p.category || '',
+                      brand: p.brand || '',
+                      article: p.article || '',
+                      type: p.type === 'plumbing' ? 'plumbing' : 'auto',
+                      image_url: raw,
+                      specs: p.specs,
+                    },
+                    freqMap,
+                    emptyApproved,
+                    rotMap
+                  );
+                  return audit.issue.type !== 'good';
+                }).length;
+                if (problemCount === 0) return null;
+                return (
+                  <div className="bg-emerald-50/90 border border-emerald-200/80 p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-slide-in shadow-xs">
+                    <div className="flex items-start gap-3">
+                      <Sparkles className="text-emerald-600 shrink-0 mt-0.5" size={18} />
+                      <div className="space-y-1">
+                        <h4 className="text-xs font-black text-emerald-950 uppercase tracking-wider">
+                          Знайдено товари з проблемними або відсутніми фото ({problemCount} шт у вибірці)
+                        </h4>
+                        <p className="text-[11px] text-emerald-800 font-medium">
+                          Заповнити порожні картки, прибрати водяні знаки, дублікати та невідповідні фото у всьому каталозі.
+                        </p>
+                      </div>
                     </div>
+                    <button
+                      onClick={handleAutoFillAllPhotos}
+                      disabled={isAutoFillingPhotos}
+                      className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white rounded-xl px-4 py-2.5 text-xs font-black shadow-md shadow-emerald-600/20 active:scale-95 transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                    >
+                      {isAutoFillingPhotos ? (
+                        <>
+                          <RotateCw className="animate-spin text-white" size={14} />
+                          <span>Виправляємо всі фото...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Wand2 size={14} className="text-emerald-100" />
+                          <span>Виправити всі фото в 1 клік</span>
+                        </>
+                      )}
+                    </button>
                   </div>
-                  <button
-                    onClick={handleAutoFillAllPhotos}
-                    disabled={isAutoFillingPhotos}
-                    className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white rounded-xl px-4 py-2.5 text-xs font-black shadow-md shadow-emerald-600/20 active:scale-95 transition-all flex items-center justify-center gap-2 shrink-0 cursor-pointer"
-                  >
-                    {isAutoFillingPhotos ? (
-                      <>
-                        <RotateCw className="animate-spin text-white" size={14} />
-                        <span>Призначення фото...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Wand2 size={14} className="text-emerald-100" />
-                        <span>Заповнити всі фото в 1 клік</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Plumbing prefix fix alert banner */}
               {products.some(p => p.name.trim().toLowerCase().startsWith('сантехніка') && p.name.trim().length > 10) && (
@@ -3679,8 +5044,8 @@ export const AdminPage: React.FC = () => {
                       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                         <label className={`flex items-center justify-center space-x-2 bg-white border border-gray-200 px-3 py-2.5 rounded-xl text-xs font-bold cursor-pointer hover:bg-gray-50 transition-all ${isImporting ? 'opacity-50 cursor-not-allowed' : ''}`}>
                           <Upload size={14} className={isImporting ? 'animate-bounce' : ''} />
-                          <span>{isImporting ? `Імпорт ${importProgress}%` : 'Імпорт XLSX'}</span>
-                          <input type="file" accept=".xlsx, .xls, .csv" onChange={handleImportExcel} className="hidden" disabled={isImporting} />
+                          <span>{isImporting ? `Імпорт ${importProgress}%` : 'Імпорт XLSX/CSV/JSON'}</span>
+                          <input type="file" accept=".xlsx,.xls,.csv,.json" onChange={handleImportExcel} className="hidden" disabled={isImporting} />
                         </label>
 
                         <button 
@@ -3731,6 +5096,20 @@ export const AdminPage: React.FC = () => {
                         >
                           <Trash2 size={14} />
                           <span>Видалити все</span>
+                        </button>
+                      </div>
+
+                      <div className="pt-2 border-t border-purple-100/60 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] text-purple-900/80 font-semibold">
+                          Обслуговування фото-масивів Firestore & Firebase Storage:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPhotoMaintenanceOpen(true)}
+                          className="inline-flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 rounded-xl text-xs font-bold shadow-xs transition-all cursor-pointer"
+                        >
+                          <GitMerge size={14} />
+                          <span>Сканувати фото-масиви · Merge Duplicates</span>
                         </button>
                       </div>
                     </div>
@@ -3820,7 +5199,7 @@ export const AdminPage: React.FC = () => {
                         <button 
                           type="button" 
                           onClick={() => {
-                            setNewProduct({ name: '', price: 0, category: '', description: '', image: '', stock: 1, type: 'auto', brand: '', article: '', specs: '' });
+                            setNewProduct({ name: '', price: 0, purchase_price: '', warehouse_location: '', category: '', description: '', image: '', stock: 1, type: 'auto', brand: '', article: '', specs: '' });
                             setClonedFromProductName(null);
                           }} 
                           className="px-3 py-2 bg-red-50 hover:bg-red-100 text-red-600 font-bold rounded-lg transition-all"
@@ -3856,9 +5235,12 @@ export const AdminPage: React.FC = () => {
                                 key={`edit-tmpl-${p.id}`}
                                 type="button"
                                 onClick={() => {
+                                  const internal = productInternals[String(p.id)];
                                   setNewProduct({
                                     name: p.name,
                                     price: p.price,
+                                    purchase_price: internal?.purchase_price !== null && internal?.purchase_price !== undefined ? String(internal.purchase_price) : '',
+                                    warehouse_location: internal?.warehouse_location || '',
                                     category: p.category,
                                     description: p.description || '',
                                     image: p.image || p.image_url || '',
@@ -3874,8 +5256,9 @@ export const AdminPage: React.FC = () => {
                               >
                                 <div className="w-6 h-6 rounded bg-gray-50 overflow-hidden flex-shrink-0">
                                   <img 
-                                    src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                                    src={getSanitizedProductImage(p)} 
                                     className="w-full h-full object-cover" 
+                                    referrerPolicy="no-referrer"
                                     onError={(e) => { (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id); }}
                                   />
                                 </div>
@@ -3905,9 +5288,12 @@ export const AdminPage: React.FC = () => {
                                   key={`search-tmpl-${p.id}`}
                                   type="button"
                                   onClick={() => {
+                                    const internal = productInternals[String(p.id)];
                                     setNewProduct({
                                       name: p.name,
                                       price: p.price,
+                                      purchase_price: internal?.purchase_price !== null && internal?.purchase_price !== undefined ? String(internal.purchase_price) : '',
+                                      warehouse_location: internal?.warehouse_location || '',
                                       category: p.category,
                                       description: p.description || '',
                                       image: p.image || p.image_url || '',
@@ -3923,8 +5309,9 @@ export const AdminPage: React.FC = () => {
                                 >
                                   <div className="w-7 h-7 rounded bg-gray-50 overflow-hidden flex-shrink-0">
                                     <img 
-                                      src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                                      src={getSanitizedProductImage(p)} 
                                       className="w-full h-full object-cover" 
+                                      referrerPolicy="no-referrer"
                                       onError={(e) => { (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id); }}
                                     />
                                   </div>
@@ -3949,9 +5336,12 @@ export const AdminPage: React.FC = () => {
                                 key={`curr-tmpl-${p.id}`}
                                 type="button"
                                 onClick={() => {
+                                  const internal = productInternals[String(p.id)];
                                   setNewProduct({
                                     name: p.name,
                                     price: p.price,
+                                    purchase_price: internal?.purchase_price !== null && internal?.purchase_price !== undefined ? String(internal.purchase_price) : '',
+                                    warehouse_location: internal?.warehouse_location || '',
                                     category: p.category,
                                     description: p.description || '',
                                     image: p.image || p.image_url || '',
@@ -4001,7 +5391,7 @@ export const AdminPage: React.FC = () => {
                     />
                   </div>
                   <div className="space-y-2">
-                    <label className="text-sm font-bold text-gray-600">Ціна (грн)</label>
+                    <label className="text-sm font-bold text-gray-600">Ціна продажу (грн)</label>
                     <input 
                       type="number"
                       required
@@ -4080,6 +5470,55 @@ export const AdminPage: React.FC = () => {
                     />
                   </div>
 
+                  {/* Admin-Only Private Fields */}
+                  <div className="col-span-1 sm:col-span-2 bg-amber-50/80 border border-amber-200 rounded-2xl p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-amber-800">
+                        <Lock size={14} />
+                        <span className="text-xs font-black uppercase tracking-wider">Тільки для адміна (на сайті приховано)</span>
+                      </div>
+                      {(() => {
+                        const buyPrice = sanitizePurchasePrice(newProduct.purchase_price);
+                        const sellPrice = Number(newProduct.price) || 0;
+                        if (buyPrice === null) return null;
+                        const profit = Math.round((sellPrice - buyPrice) * 100) / 100;
+                        const marginPct = buyPrice > 0 ? Math.round(((sellPrice - buyPrice) / buyPrice) * 100) : null;
+                        return (
+                          <span className={`text-[11px] font-black px-2 py-0.5 rounded-lg ${profit >= 0 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
+                            Прибуток: {profit >= 0 ? '+' : ''}{profit} грн{marginPct !== null ? ` (${marginPct >= 0 ? '+' : ''}${marginPct}%)` : ''}
+                          </span>
+                        );
+                      })()}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-amber-900">Ціна закупівлі (грн)</label>
+                        <input
+                          type="number"
+                          step="0.01"
+                          min="0"
+                          value={newProduct.purchase_price}
+                          onChange={e => setNewProduct({ ...newProduct, purchase_price: e.target.value })}
+                          placeholder="Не вказано"
+                          className="w-full bg-white border border-amber-200 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-amber-400/30 font-bold text-amber-950 text-sm"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-xs font-bold text-amber-900 flex items-center gap-1">
+                          <MapPin size={12} />
+                          <span>Місце на складі</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={newProduct.warehouse_location}
+                          onChange={e => setNewProduct({ ...newProduct, warehouse_location: e.target.value })}
+                          placeholder="Наприклад: Стелаж А-1, полиця 2"
+                          className="w-full bg-white border border-amber-200 rounded-xl px-4 py-2.5 focus:outline-none focus:ring-2 focus:ring-amber-400/30 font-semibold text-gray-900 text-sm"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
                   <div className="col-span-1 sm:col-span-2 space-y-2">
                     <div className="flex justify-between items-center">
                       <label className="text-sm font-bold text-gray-600">Керування фотографіями</label>
@@ -4098,25 +5537,90 @@ export const AdminPage: React.FC = () => {
                       onChange={(newVal) => setNewProduct({...newProduct, image: newVal})}
                     />
                   </div>
+                  {productSaveError && isAddingProduct && (
+                    <div className="col-span-1 sm:col-span-2 flex items-start gap-2 bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold px-4 py-3 rounded-xl">
+                      <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                      <span>{productSaveError}</span>
+                    </div>
+                  )}
                   <div className="col-span-1 sm:col-span-2 flex justify-end space-x-2 sm:space-x-4">
-                    <button type="button" onClick={() => setIsAddingProduct(false)} className="px-4 sm:px-6 py-2.5 sm:py-3 font-bold text-gray-500 hover:text-gray-700 text-sm">Скасувати</button>
-                    <button type="submit" className="bg-blue-600 text-white px-5 sm:px-8 py-2.5 sm:py-3 rounded-xl font-bold hover:bg-blue-700 text-sm">Зберегти товар</button>
+                    <button type="button" disabled={isSavingProduct} onClick={() => { setIsAddingProduct(false); setProductSaveError(null); }} className="px-4 sm:px-6 py-2.5 sm:py-3 font-bold text-gray-500 hover:text-gray-700 text-sm disabled:opacity-40">Скасувати</button>
+                    <button type="submit" disabled={isSavingProduct} className="bg-blue-600 disabled:bg-blue-400 text-white px-5 sm:px-8 py-2.5 sm:py-3 rounded-xl font-bold hover:bg-blue-700 text-sm inline-flex items-center gap-2">
+                      {isSavingProduct && <Loader2 size={15} className="animate-spin" />}
+                      <span>{isSavingProduct ? 'Збереження...' : 'Зберегти товар'}</span>
+                    </button>
                   </div>
                 </form>
               </div>
             )}
 
             <div className="bg-white rounded-3xl border border-gray-200 overflow-hidden">
+              {products.length === 0 && !productSearch && !isRefreshing && (
+                <div className="p-10 sm:p-14 text-center space-y-4">
+                  <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                    <Upload size={28} />
+                  </div>
+                  <div className="space-y-1">
+                    <h3 className="text-lg font-black text-gray-900">
+                      Каталог порожній і готовий до нового імпорту
+                    </h3>
+                    <p className="text-xs text-gray-500 max-w-md mx-auto">
+                      Завантажте новий прайс у форматі Excel (.xlsx, .xls), CSV або JSON — система автоматично прибере дублі, перевірить поля та збереже товари у Firestore.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+                    <label className="inline-flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-3 rounded-xl text-xs font-black shadow-md shadow-emerald-600/20 cursor-pointer transition-all">
+                      <Upload size={15} />
+                      <span>Завантажити прайс (XLSX / CSV / JSON)</span>
+                      <input type="file" accept=".xlsx,.xls,.csv,.json" onChange={handleImportExcel} className="hidden" disabled={isImporting} />
+                    </label>
+                    <label className="inline-flex items-center gap-2 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 px-4 py-3 rounded-xl text-xs font-bold cursor-pointer transition-all">
+                      <Sparkles size={15} />
+                      <span>Смарт-імпорт (AI колонки)</span>
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.csv"
+                        className="hidden"
+                        disabled={isImporting}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (file) handleSmartImport(file);
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleDownloadTemplate}
+                      className="inline-flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 px-4 py-3 rounded-xl text-xs font-bold cursor-pointer transition-all"
+                    >
+                      <Download size={15} />
+                      <span>Шаблон XLSX</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Mobile View: Cards Layout */}
               <div className="block md:hidden divide-y divide-gray-100">
                 {products
-                  .filter(p => 
-                    p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-                    p.article?.toLowerCase().includes(productSearch.toLowerCase()) ||
-                    p.brand?.toLowerCase().includes(productSearch.toLowerCase())
-                  )
+                  .filter(p => {
+                    const q = productSearch.toLowerCase();
+                    if (!q) return true;
+                    const internalLoc = productInternals[String(p.id)]?.warehouse_location || '';
+                    return (
+                      p.name.toLowerCase().includes(q) ||
+                      p.article?.toLowerCase().includes(q) ||
+                      p.brand?.toLowerCase().includes(q) ||
+                      internalLoc.toLowerCase().includes(q)
+                    );
+                  })
                   .slice(0, visibleProductsCount)
-                  .map(p => (
+                  .map(p => {
+                    const internal = productInternals[String(p.id)];
+                    const buyPrice = internal?.purchase_price ?? null;
+                    const warehouseLoc = internal?.warehouse_location || '';
+                    const profit = buyPrice !== null ? Math.round((Number(p.price) - buyPrice) * 100) / 100 : null;
+                    return (
                     <div 
                       key={p.id} 
                       className={`p-4 space-y-3 transition-colors ${selectedProducts.includes(p.id) ? 'bg-blue-50/20' : ''}`}
@@ -4141,7 +5645,7 @@ export const AdminPage: React.FC = () => {
                           title="Швидка зміна фото"
                         >
                           <img 
-                            src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                            src={getSanitizedProductImage(p)} 
                             className="w-full h-full object-cover" 
                             referrerPolicy="no-referrer"
                             onError={(e) => {
@@ -4176,6 +5680,27 @@ export const AdminPage: React.FC = () => {
                               <span className="text-[10px] font-mono text-gray-400 bg-gray-50 px-1 py-0.5 rounded">Арт: {p.article}</span>
                             )}
                           </div>
+                          {(buyPrice !== null || warehouseLoc) && (
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                              {buyPrice !== null && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-[10px] font-bold text-amber-900">
+                                  <Lock size={9} className="text-amber-600" />
+                                  <span>Закуп: {buyPrice} грн</span>
+                                  {profit !== null && (
+                                    <span className={profit >= 0 ? 'text-emerald-700' : 'text-rose-600'}>
+                                      ({profit >= 0 ? '+' : ''}{profit})
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                              {warehouseLoc && (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-bold text-slate-700">
+                                  <MapPin size={9} className="text-amber-600 shrink-0" />
+                                  <span className="truncate max-w-[160px]">{warehouseLoc}</span>
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                       
@@ -4193,7 +5718,7 @@ export const AdminPage: React.FC = () => {
                             <span>Змінити фото</span>
                           </button>
                           <button 
-                            onClick={() => setEditingProduct(p)} 
+                            onClick={() => openEditProduct(p)} 
                             className="p-1.5 text-gray-500 hover:text-blue-600 hover:bg-white rounded-lg transition-colors border border-transparent hover:border-gray-100"
                             title="Редагувати всі поля"
                           >
@@ -4209,12 +5734,13 @@ export const AdminPage: React.FC = () => {
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
               </div>
 
               {/* Desktop View: Classical Table */}
               <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-left min-w-[800px]">
+                <table className="w-full text-left min-w-[940px]">
                   <thead className="bg-gray-50 border-b border-gray-200">
                     <tr>
                       <th className="px-6 py-4 w-12">
@@ -4231,18 +5757,35 @@ export const AdminPage: React.FC = () => {
                       <th className="px-6 py-4 font-bold text-gray-600">Товар</th>
                       <th className="px-6 py-4 font-bold text-gray-600">Тип</th>
                       <th className="px-6 py-4 font-bold text-gray-600">Категорія</th>
-                      <th className="px-6 py-4 font-bold text-gray-600">Ціна</th>
+                      <th className="px-6 py-4 font-bold text-gray-600">Ціна продажу</th>
+                      <th className="px-6 py-4 font-bold text-amber-800 bg-amber-50/60">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Lock size={13} className="text-amber-600" />
+                          <span>Закуп / Склад</span>
+                        </span>
+                      </th>
                       <th className="px-6 py-4 font-bold text-gray-600 text-right">Дії</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
                     {products
-                      .filter(p => 
-                        p.name.toLowerCase().includes(productSearch.toLowerCase()) ||
-                        p.article?.toLowerCase().includes(productSearch.toLowerCase())
-                      )
+                      .filter(p => {
+                        const q = productSearch.toLowerCase();
+                        if (!q) return true;
+                        const internalLoc = productInternals[String(p.id)]?.warehouse_location || '';
+                        return (
+                          p.name.toLowerCase().includes(q) ||
+                          p.article?.toLowerCase().includes(q) ||
+                          internalLoc.toLowerCase().includes(q)
+                        );
+                      })
                       .slice(0, visibleProductsCount)
-                      .map(p => (
+                      .map(p => {
+                        const internal = productInternals[String(p.id)];
+                        const buyPrice = internal?.purchase_price ?? null;
+                        const warehouseLoc = internal?.warehouse_location || '';
+                        const profit = buyPrice !== null ? Math.round((Number(p.price) - buyPrice) * 100) / 100 : null;
+                        return (
                       <tr key={p.id} className={`hover:bg-gray-50/50 transition-colors ${selectedProducts.includes(p.id) ? 'bg-blue-50/30' : ''}`}>
                         <td className="px-6 py-4">
                           <button 
@@ -4263,7 +5806,7 @@ export const AdminPage: React.FC = () => {
                               title="Швидка зміна фото"
                             >
                               <img 
-                                src={getFirstImage(p.image) || getCuratedFallback(p.name, p.type, p.category, p.id)} 
+                                src={getSanitizedProductImage(p)} 
                                 className="w-full h-full object-cover" 
                                 referrerPolicy="no-referrer" 
                                 onError={(e) => {
@@ -4290,16 +5833,41 @@ export const AdminPage: React.FC = () => {
                           </span>
                         </td>
                         <td className="px-6 py-4 text-gray-600">{p.category}</td>
-                        <td className="px-6 py-4 font-bold text-gray-900">{p.price} грн</td>
+                        <td className="px-6 py-4 font-bold text-gray-900 whitespace-nowrap">{p.price} грн</td>
+                        <td className="px-6 py-4 bg-amber-50/25">
+                          {buyPrice === null && !warehouseLoc ? (
+                            <span className="text-xs text-gray-300">—</span>
+                          ) : (
+                            <div className="space-y-1">
+                              {buyPrice !== null && (
+                                <div className="flex items-center gap-1.5 text-xs whitespace-nowrap">
+                                  <span className="font-bold text-amber-900">{buyPrice} грн</span>
+                                  {profit !== null && (
+                                    <span className={`text-[10px] font-black px-1.5 py-0.5 rounded ${profit >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                                      {profit >= 0 ? '+' : ''}{profit}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {warehouseLoc && (
+                                <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 bg-white border border-amber-200/80 px-1.5 py-0.5 rounded max-w-[180px]" title={warehouseLoc}>
+                                  <MapPin size={10} className="text-amber-600 shrink-0" />
+                                  <span className="truncate">{warehouseLoc}</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </td>
                         <td className="px-6 py-4 text-right">
                           <div className="flex items-center justify-end space-x-2">
                             <button onClick={() => setQuickPhotoProduct(p)} className="p-2 text-gray-400 hover:text-blue-600 transition-colors" title="Швидка зміна фото"><Camera size={18} /></button>
-                            <button onClick={() => setEditingProduct(p)} className="p-2 text-gray-400 hover:text-blue-600 transition-colors" title="Редагувати"><Edit size={18} /></button>
+                            <button onClick={() => openEditProduct(p)} className="p-2 text-gray-400 hover:text-blue-600 transition-colors" title="Редагувати"><Edit size={18} /></button>
                             <button onClick={() => handleDeleteProduct(p)} className="p-2 text-gray-400 hover:text-red-500 transition-colors" title="Видалити"><Trash2 size={18} /></button>
                           </div>
                         </td>
                       </tr>
-                    ))}
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
@@ -4471,7 +6039,11 @@ export const AdminPage: React.FC = () => {
                     if (confirm('Бажаєте, щоб система автоматично написала нову корисну SEO-статтю для вашого блогу?')) {
                       setIsGeneratingPost(true);
                       try {
-                        const response = await fetch('/api/blog/generate', { method: 'POST' });
+                        const authHeaders = await getAdminAuthHeaders();
+                        const response = await fetch('/api/blog/generate', {
+                          method: 'POST',
+                          headers: { ...authHeaders }
+                        });
                         const data = await response.json();
                         if (data.success) {
                           alert('Нову корисну статтю успішно створено та додано до блогу!');
@@ -4679,6 +6251,10 @@ export const AdminPage: React.FC = () => {
         {(activeTab as any) === 'settings' && (
           <div className="space-y-6 sm:space-y-8">
             <h1 className="text-2xl sm:text-4xl font-black text-gray-900">Налаштування магазину</h1>
+            <AdminFirebaseMigrationPanel
+              products={products}
+              onImportCompleted={refreshAllData}
+            />
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-8">
               <div className="bg-white p-5 sm:p-8 rounded-[24px] sm:rounded-[32px] border border-gray-200 space-y-6">
                 <h3 className="text-lg sm:text-xl font-bold">Загальні</h3>
@@ -4928,7 +6504,7 @@ export const AdminPage: React.FC = () => {
                         }}
                         className="mt-3 w-full py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-all"
                       >
-                        Увійти через Google (vajopyrto@gmail.com)
+                        Увійти через Google ({formatAdminEmailsLabel()})
                       </button>
                     )}
                   </div>
@@ -4964,6 +6540,11 @@ export const AdminPage: React.FC = () => {
                 </div>
               </div>
             </div>
+
+            <AdminFirebaseMigrationPanel
+              products={products}
+              onImportCompleted={refreshAllData}
+            />
           </div>
         )}
       </main>

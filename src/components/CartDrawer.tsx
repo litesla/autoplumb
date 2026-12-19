@@ -2,7 +2,7 @@ import React from 'react';
 import { X, Minus, Plus, ShoppingBag, Trash2, ArrowRight } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { motion, AnimatePresence } from 'motion/react';
-import { getCuratedFallback } from '../services/productImageService';
+import { getCuratedFallback, getSanitizedProductImage } from '../services/productImageService';
 
 export const CartDrawer: React.FC<{ isOpen: boolean; onClose: () => void; onCheckout: () => void }> = ({
   isOpen,
@@ -88,7 +88,13 @@ export const CartDrawer: React.FC<{ isOpen: boolean; onClose: () => void; onChec
                   >
                     <div className="w-20 h-20 bg-white dark:bg-zinc-900 rounded-xl overflow-hidden shrink-0 border border-slate-200/70 dark:border-zinc-800">
                       <img
-                        src={item.image || getCuratedFallback(item.name, 'auto', '', item.id)}
+                        src={
+                          getSanitizedProductImage({
+                            id: item.id,
+                            name: item.name,
+                            image: item.image,
+                          })
+                        }
                         alt={item.name}
                         className="w-full h-full object-contain p-1.5"
                         referrerPolicy="no-referrer"

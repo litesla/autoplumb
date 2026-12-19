@@ -45,6 +45,8 @@ export const WHOLE_VEHICLE_PATTERNS = [
   'c1.peakpx',
   'volumes.ru',
   'zaz-1102',
+  'upgradedvehicle.com',
+  'gear-shift-in-automatic-transmission',
 ];
 
 // Placeholder, diagram, and broken pattern detection
@@ -69,23 +71,69 @@ export const BROKEN_OR_PLACEHOLDER_PATTERNS = [
   'studfile.net',
 ];
 
+// External stock / hotlink hosts that frequently returned off-topic photos (mechanics, cars, interiors, wrong parts)
+export const LEGACY_EXTERNAL_STOCK_DOMAINS = [
+  'images.unsplash.com',
+  'upload.wikimedia.org',
+  'walmartimages.com',
+  'media-amazon.com',
+  'ssl-images-amazon.com',
+  'ebayimg.com',
+  'alicdn.com',
+  'rozetka.com.ua',
+  'prom.ua',
+  'olx.ua',
+  'glotr.uz',
+  'water-mix.com.ua',
+  'cdn.27.ua',
+  'flash-led.com.ua',
+  'expert-toolstore.com',
+  'batteriesontheweb.co.uk',
+  'at-euro.com.ua',
+  'officecorporate.com.au',
+  'etsystatic.com',
+  'pcdn.co',
+  'spainautoparts.com',
+  'samarins.com',
+  'drivertip.ru',
+  'picclickimg.com',
+  'brisk.biz',
+  'superspares.com.au',
+  'cwmoss.com',
+  'automum.com',
+  'kyb.co.za',
+  'ford.org.ua',
+  'radiatortube.com',
+  'upgradedvehicle.com',
+  'sveganas.com',
+];
+
 // Generic Unsplash photos previously assigned en masse that don't depict the individual spare part
 export const GENERIC_UNSPLASH_IDS = [
-  'photo-1517524008697-84bbe3c3fd98', // Audi SUV car in snow (falsely assigned to brakes!)
-  'photo-1617469767053-d3b523a0b982', // Toyota SUV car on tarmac (falsely assigned to batteries!)
-  'photo-1542282088-72c9c27ed0cd', // Red sports car (falsely assigned to lamps/paint!)
-  'photo-1581092160607-ee22621dd758', // Factory worker (falsely assigned to pipes/valves!)
-  'photo-1619642751034-765dfdf7c58e', // Mechanic with wrench
-  'photo-1581092580497-e0d23cbdf1dc', // Industrial pipes
-  'photo-1597762470488-3877b1f538c6', // Generic engine block
-  'photo-1580983218765-f663bec07b37', // Metallic pipe
-  'photo-1513694203232-719a280e022f', // Home living room
-  'photo-1558618666-fcd25c85cd64', // Generic suspension
-  'photo-1550751827-4bd374c3f58b', // Digital circuit
-  'photo-1585771724684-38269d6639fd', // Generic tank/pipe
-  'photo-1607604276583-eef5d076aa5f', // Generic rubber
-  'photo-1582735689369-4fe89db7114c', // Generic washer
-  'photo-1504328345606-18bbc8c9d7d1', // Generic metal
+  'photo-1517524008697-84bbe3c3fd98',
+  'photo-1617469767053-d3b523a0b982',
+  'photo-1542282088-72c9c27ed0cd',
+  'photo-1581092160607-ee22621dd758',
+  'photo-1619642751034-765dfdf7c58e',
+  'photo-1581092580497-e0d23cbdf1dc',
+  'photo-1597762470488-3877b1f538c6',
+  'photo-1580983218765-f663bec07b37',
+  'photo-1513694203232-719a280e022f',
+  'photo-1558618666-fcd25c85cd64',
+  'photo-1550751827-4bd374c3f58b',
+  'photo-1585771724684-38269d6639fd',
+  'photo-1607604276583-eef5d076aa5f',
+  'photo-1582735689369-4fe89db7114c',
+  'photo-1504328345606-18bbc8c9d7d1',
+  'photo-1530124566582-a618bc2615dc',
+  'photo-1620641788421',
+  'photo-1578328819058',
+  'photo-1486262715619-67b85e0b08d3',
+  'photo-1580273916550-e323be2ae537',
+  'photo-1621905251189-08b45d6a269e',
+  'photo-1555215695-3004980ad54e',
+  'photo-1544716278-ca5e3f4abd8c',
+  'photo-1511919884226-fd3cad34687c',
 ];
 
 // Watermark domains that must be rejected to prevent watermarked stock-agency images in UI
@@ -108,31 +156,36 @@ export const WATERMARK_DOMAINS = [
 
 // Known off-topic, broken, or mismatched photo URLs from previous scrapers
 export const KNOWN_OFF_TOPIC_OR_BAD_URLS = [
-  '428987498', // Rozetka plastic toy animals (falsely assigned to oil filters and string trimmers!)
-  'h04aaosw-o1l7w2c', // eBay 1359-byte broken polaroid placeholder (falsely assigned to valve covers!)
-  'sveganas.com', // European chef kitchen knife (falsely assigned to auto parts!)
-  'dzerkalo-dorozhne', // Road intersection safety sphere mirror on pole (falsely assigned to car side mirrors!)
-  'i.ytimg.com', // YouTube video thumbnail
-  'lookaside.fbsbx.com', // Facebook video thumbnail
-  'my7ws3r9qog9xuspwadgpf', // Irrelevant editorial photo
-  'res.cloudinary.com/rsc/image/upload/bo_1.5px_solid_white', // Truncated URL
-  'filters:format(webp', // Truncated broken URL
-  '45882.jpg', // Broken 404 Virok photo
-  'cwmoss.com', // Antique Ford Model A bracket misapplied across modern catalog
-  'automum.com/content/images/34/720x536l80bl20/47955533179445.jpeg', // Zero byte broken image
-  'automum.com/content/images/29/1280x960l80bl20/ctr-cbkd-1-kulova-opora-lanossensnexia-96762591120147.png', // Zero byte broken image
-  'dcdieseltx.com', // Contains DC logo watermark and shows bolts instead of electrical/alternator
-  'a0260263_1', // Three bolts with DC watermark falsely assigned to alternators/brushes
-  '0871670001679695320', // Dark poorly-lit desk photo misassigned across brake linings and shoes
+  '428987498',
+  'h04aaosw-o1l7w2c',
+  'sveganas.com',
+  'dzerkalo-dorozhne',
+  'i.ytimg.com',
+  'lookaside.fbsbx.com',
+  'my7ws3r9qog9xuspwadgpf',
+  'res.cloudinary.com/rsc/image/upload/bo_1.5px_solid_white',
+  'filters:format(webp',
+  '45882.jpg',
+  'cwmoss.com',
+  'automum.com/content/images/34/720x536l80bl20/47955533179445.jpeg',
+  'automum.com/content/images/29/1280x960l80bl20/ctr-cbkd-1-kulova-opora-lanossensnexia-96762591120147.png',
+  'dcdieseltx.com',
+  'a0260263_1',
+  '0871670001679695320',
   'ford.org.ua/upload/0871670001679695320',
-  'kyb.co.za/wp-content/uploads/2021/04/premium-technology2.jpg', // KYB shock absorber photo misassigned to locks, paint hardeners, switches
-  'sw_82304_1x', // Stewart Warner pressure sensor misassigned to electrical switches, horns, sirens
-  'nwyaaoxyqfjthwwr', // eBay drive shaft misassigned across tractor parts and transfer cases
-  'fpkdqo7n5cojlq4m1aeum9lzwl3e46pbwlahzxvf', // Caliper photo misassigned across brake pins, repair kits, grease
-  '36576-kolodka-torm-disk', // ATL hotlinked photo misassigned across brake levers, lines, boosters
-  'b6c91d81cc22b408b861dd1122f81d50', // 3 watermarked pipes on glotr.uz
-  'photo-1542013936693-884638332954', // Kitchen tap splashing water misassigned across toilet valves, hoses, pipes
-  'blog_what_is_it_-_heater_matrix_1', // Halftone blog schematic misassigned to hoses
+  'kyb.co.za/wp-content/uploads/2021/04/premium-technology2.jpg',
+  'sw_82304_1x',
+  'nwyaaoxyqfjthwwr',
+  'fpkdqo7n5cojlq4m1aeum9lzwl3e46pbwlahzxvf',
+  '36576-kolodka-torm-disk',
+  'b6c91d81cc22b408b861dd1122f81d50',
+  'photo-1542013936693-884638332954',
+  'blog_what_is_it_-_heater_matrix',
+  'heater_matrix_1',
+  'radiatortube.com',
+  'full-aluminum-radiator_529812',
+  'upgradedvehicle.com',
+  'gear-shift-in-automatic-transmission',
 ];
 
 /**
@@ -161,12 +214,14 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
 
   // Brake Discs / Rotors (Диск гальмівний)
   brakes_disc: [
-    'https://images.unsplash.com/photo-1600705722908-bab1e61c0b4d?auto=format&fit=crop&q=80&w=800',
+    '/images/brake_disc_rotor_clean.jpg',
+    '/images/disc_brake_pads_clean.jpg',
   ],
 
   // Brake Drums (Барабан гальмівний)
   brakes_drum: [
-    'https://m.media-amazon.com/images/I/71NipLL2LMS._AC_SL1500_.jpg',
+    '/images/brake_shoes_clean.jpg',
+    '/images/brake_linings_clean.jpg',
   ],
 
   // Brake Calipers (Супорт гальмівний)
@@ -176,59 +231,56 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
 
   // Brake Hoses & Lines (Гальмівний шланг, гальмівна трубка)
   brakes_hose_tube: [
-    'https://content2.rozetka.com.ua/goods/images/big/511031076.jpg',
+    '/images/radiator_hose_straight.jpg',
+    '/images/heater_hose_inlet_clean.jpg',
+    '/images/radiator_hose_clean.jpg',
   ],
 
   // Handbrake & Control Cables (Трос ручника, трос зчеплення, трос газу, трос спідометра, трос капота, трос пічки)
   cables: [
-    'https://www.at-euro.com.ua/image/cache/catalog/product-at-images/1601085-06-1-1200x960.jpg',
+    '/images/radiator_hose_clean.jpg',
     '/images/drive_belt_clean.jpg',
   ],
 
   // Filters - Oil Filter (Фільтр масляний)
   filter_oil: [
     '/images/oil_filter_clean.jpg',
-    'https://content1.rozetka.com.ua/goods/images/big/189745632.jpg',
   ],
 
   // Filters - Air Filter (Фільтр повітряний)
   filter_air: [
-    'https://content1.rozetka.com.ua/goods/images/big/189745632.jpg',
-    '/images/oil_filter_clean.jpg',
+    '/images/air_filter_clean.jpg',
   ],
 
   // Filters - Fuel Filter (Фільтр паливний)
   filter_fuel: [
-    'https://content1.rozetka.com.ua/goods/images/big/189745632.jpg',
-    '/images/oil_filter_clean.jpg',
+    '/images/fuel_filter_clean.jpg',
   ],
 
   // Filters - Cabin Air Filter (Фільтр салону, фільтр кондиціонера)
   filter_cabin: [
-    'https://content1.rozetka.com.ua/goods/images/big/189745632.jpg',
+    '/images/air_filter_clean.jpg',
   ],
 
   // Filters - Water Filter (Фільтр води, картридж)
   filter_water: [
-    'https://cdn.27.ua/sc--media--prod/default/58/a1/8f/58a18f0d-a4ec-468d-ba74-f30c81c47496.png',
+    '/images/plumbing_siphon_clean.jpg',
   ],
 
   // Tires & Wheels (Шини автомобільні, покришки, диски колісні, камери, ковпаки)
   tires_wheels: [
-    'https://images.unsplash.com/photo-1578844251758-2f71da64c96f?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1580273916550-e323be2ae537?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?auto=format&fit=crop&q=80&w=800',
+    '/images/car_tire_clean.jpg',
   ],
 
   // Steering: Tie Rod, Tie Rod End, Steering Rack, Steering Wheel, Ball Joint (Тяга рульова, наконечник, рейка, шарова опора)
   steering: [
     '/images/ball_joint_clean.jpg',
+    '/images/control_arm_clean.jpg',
   ],
 
   // Wiper Blades & Arms (Щітки склоочисника, двірники, повідець)
   wipers: [
-    'https://content2.rozetka.com.ua/goods/images/big/651507906.jpg',
-    '/images/drive_belt_clean.jpg',
+    '/images/wiper_blades_clean.jpg',
   ],
 
   // Mirrors (Дзеркало бічне, дзеркало заднього виду)
@@ -249,39 +301,39 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
   // Control Arms & Wishbones (Важіль підвіски, вісь важеля, тяга)
   suspension_arm: [
     '/images/control_arm_clean.jpg',
+    '/images/ball_joint_clean.jpg',
   ],
 
   // Spark Plugs (Свічки запалювання)
   spark_plug: [
-    'https://www.brisk.biz/assets/images/spark-plugs/brisk-premium-evo.png',
-    'https://img.freepik.com/free-photo/car-spark-plugs-isolated-white-background_123827-22722.jpg',
+    '/images/spark_plug_clean.jpg',
   ],
 
   // Ignition Coils (Котушка запалювання)
   ignition_coil: [
-    'https://www.superspares.com.au/assets/full/NGK-Coil-C2509-K026.jpg?20250916190423',
+    '/images/ignition_coil_clean.jpg',
+    '/images/spark_plug_clean.jpg',
   ],
 
   // Ignition Distributors & Switches (Трамблер, комутатор)
   ignition_distributor: [
-    'https://drivertip.ru/wp-content/uploads/2022/11/ustroystvo-tramblera.jpeg',
+    '/images/auto_sensor_clean.jpg',
+    '/images/car_switch_clean.jpg',
   ],
 
   // 12V Automotive Car Starter Battery (Акумулятор автомобільний 12В)
   battery: [
     '/images/car_battery_clean.jpg',
-    'https://images.batteriesontheweb.co.uk/EXIDE/original/EA754.png',
   ],
 
   // Battery Chargers (Пуско-зарядний пристрій)
   battery_charger: [
-    'https://www.expert-toolstore.com/media/catalog/product/cache/db398706752b3f2345d463df10b04398/b/1/b124.1a_ph01_3.jpg',
+    '/images/car_battery_clean.jpg',
   ],
 
   // Carburetor & Throttle (Карбюратор, дросельна заслінка)
   carburetor: [
     '/images/carburetor_clean.jpg',
-    'https://i5.walmartimages.com/seo/ALL-CARB-Carburetor-Fit-For-Massey-Ferguson-MF-Tractor-TE20-TO20-TO30-Carb-181644M91_67900a01-e734-4d3b-9d51-55984d555852.3b600596ec1e186ec3bb12545ecb18d9.jpeg',
   ],
 
   // Suspension Shock Absorbers (Амортизатор підвіски, стійка)
@@ -291,13 +343,12 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
 
   // Suspension Springs (Пружина підвіски)
   springs: [
-    '/images/shock_strut_clean.jpg',
+    '/images/coil_spring_clean.jpg',
   ],
 
-  // Wheel Bearings & Hubs (Підшипник ступиці, маточина)
+  // Wheel Bearings & Hubs (Підшипник ступиці, підшипник рульового, маточина)
   bearing: [
-    'https://images.unsplash.com/photo-1590856029826-c7a73142bbf1?auto=format&fit=crop&q=80&w=800',
-    'https://www.spainautoparts.com/storage/magazine/clutch-release-bearing-2555.jpg',
+    '/images/wheel_bearing_clean.jpg',
   ],
 
   // Bushings & Silentblocks (Втулка, сайлентблок, подушка підвіски)
@@ -307,33 +358,44 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
 
   // Clutch Disc (Диск зчеплення ведений)
   clutch_disc: [
-    'https://i.ebayimg.com/images/g/JAgAAOSwasJnN2HT/s-l1600.jpg',
+    '/images/clutch_disc_clean.jpg',
   ],
 
   // Clutch Pressure Plate / Basket / Levers (Корзина зчеплення, лапки зчеплення)
   clutch_cover: [
-    'https://www.at-euro.com.ua/image/cache/catalog/product-at-images/1601085-06-1-1200x960.jpg',
+    '/images/clutch_disc_clean.jpg',
   ],
 
   // Clutch Release Bearing (Підшипник вижимний)
   clutch_release_bearing: [
-    'https://www.spainautoparts.com/storage/magazine/clutch-release-bearing-2555.jpg',
+    '/images/wheel_bearing_clean.jpg',
+    '/images/clutch_disc_clean.jpg',
   ],
 
   // Gear Shift Linkage / Shifter (Куліса КПП, важіль перемикання, шток)
   gear_shifter: [
-    'https://upgradedvehicle.com/wp-content/uploads/2023/06/Gear-Shift-in-Automatic-Transmission-768x512.jpg',
+    '/images/gear_shifter_linkage_clean.jpg',
+  ],
+
+  // Heater Blower Motor & Cooling Fans (Мотор пічки, вентилятор обігрівача, електродвигун пічки)
+  heater_blower_motor: [
+    '/images/heater_blower_motor_clean.jpg',
+  ],
+
+  // Engine Core & Piston Assembly (Двигун мотор, поршень, поршнева, колінвал, шатун, ГБЦ)
+  engine_piston_parts: [
+    '/images/engine_piston_kit_clean.jpg',
   ],
 
   // Drive Belts & Timing Belts (Ремінь привідний клиновий, струмковий, ГРМ)
   drive_belt: [
     '/images/drive_belt_clean.jpg',
-    'https://ricksfreeautorepairadvice.com/wp-content/uploads/2022/05/v-belt-versus-serpentine-belt-scaled.jpg',
   ],
 
   // Tensioner Pulleys & Rollers (Ролик натяжний, шків)
   tensioner_roller: [
-    'https://content2.rozetka.com.ua/goods/images/big/651507906.jpg',
+    '/images/wheel_bearing_clean.jpg',
+    '/images/drive_belt_clean.jpg',
   ],
 
   // Alternators (Генератор автомобільний)
@@ -351,35 +413,83 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
     '/images/starter_clean.jpg',
   ],
 
-  // Radiator & Coolant Hoses (Патрубок радіатора, патрубок пічки, шланг охолодження)
+  // Heater Core Inlet Hose (Патрубок радіатора пічки підвод / вхідний)
+  heater_hose_inlet: [
+    '/images/heater_hose_inlet_clean.jpg',
+    '/images/radiator_hose_straight.jpg',
+  ],
+
+  // Heater Core Outlet Hose (Патрубок радіатора пічки відвідний / отвод / обратка)
+  heater_hose_outlet: [
+    '/images/heater_hose_outlet_clean.jpg',
+    '/images/silicone_coolant_hose_clean.jpg',
+  ],
+
+  // Heater Core Hoses General (Патрубок радіатора пічки / обігрівача)
+  heater_hose: [
+    '/images/heater_hose_inlet_clean.jpg',
+    '/images/heater_hose_outlet_clean.jpg',
+    '/images/silicone_coolant_hose_clean.jpg',
+    '/images/radiator_hose_straight.jpg',
+  ],
+
+  // Upper + Lower Radiator Hose Kit (Патрубок радіатора комплект / верх+низ)
+  radiator_hose_kit: [
+    '/images/radiator_hose_kit_clean.jpg',
+  ],
+
+  // Crankcase Breather / PCV Hose (Патрубок сапуна / вентиляції картера)
+  breather_hose: [
+    '/images/breather_hose_clean.jpg',
+  ],
+
+  // Air Intake Corrugated Duct Hose (Патрубок повітряного фільтра / гофра дроселя)
+  air_intake_hose: [
+    '/images/air_intake_hose_clean.jpg',
+  ],
+
+  // Silicone Reinforced Coolant Hose (Патрубок силіконовий)
+  silicone_hose: [
+    '/images/silicone_coolant_hose_clean.jpg',
+  ],
+
+  // Radiator & Coolant Hoses General (Патрубок радіатора, шланг охолодження)
   radiator_hose: [
+    '/images/radiator_hose_kit_clean.jpg',
+    '/images/heater_hose_inlet_clean.jpg',
+    '/images/heater_hose_outlet_clean.jpg',
+    '/images/silicone_coolant_hose_clean.jpg',
+    '/images/radiator_hose_straight.jpg',
     '/images/radiator_hose_clean.jpg',
   ],
 
   // CV Joint & Steering Dust Boots (Пильовик ШРКШ, пильовик рульової, захисний чохол)
   dust_boot: [
     '/images/dust_boot_clean.jpg',
+    '/images/bushings_clean.jpg',
   ],
 
   // Spray Paint Guns & Airbrushes (Пістолет фарбувальний, краскопульт)
   spray_gun: [
     '/images/spray_gun_clean.jpg',
+    '/images/tools_wrench_clean.jpg',
   ],
 
   // Radiator Cooling (Радіатор системи охолодження)
   cooling_radiator: [
+    '/images/coolant_radiator_clean.jpg',
     '/images/heater_core_clean.jpg',
-    'https://www.radiatortube.com/upload/6421/full-aluminum-radiator_529812.jpg',
   ],
 
   // Heater Radiator (Радіатор обігрівача / пічки)
   heater_radiator: [
     '/images/heater_core_clean.jpg',
+    '/images/coolant_radiator_clean.jpg',
   ],
 
   // Thermostats (Термостат)
   thermostat: [
-    'https://www.picclickimg.com/CsEAAOSwjmJmDynM/Metal-Coolant-Thermostat-Rubber-19301-PAA-306-for-Civic.webp',
+    '/images/thermostat_clean.jpg',
   ],
 
   // Water Pumps (Водяний насос, помпа системи охолодження)
@@ -389,38 +499,41 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
 
   // Coolant Expansion Reservoir (Бачок розширювальний, бачок омивача)
   coolant_tank: [
-    '/images/coolant_tank_clean.jpg',
+    '/images/car_fluids_clean.jpg',
+    '/images/radiator_hose_straight.jpg',
   ],
 
   // Exhaust System & Mufflers (Глушник, резонатор)
   exhaust_muffler: [
     '/images/exhaust_muffler_clean.jpg',
-    'https://m.media-amazon.com/images/I/51+keVVdiSL.jpg',
   ],
 
   // Valve Cover (Кришка клапанів двигуна)
   valve_cover: [
     '/images/valve_cover_clean.jpg',
+    '/images/valve_cover_1790338739448.jpg',
   ],
 
   // Engine Valves (Клапани двигуна впускні/випускні)
   engine_valves: [
-    'https://content2.rozetka.com.ua/goods/images/big/651507906.jpg',
+    '/images/valve_cover_1790338739448.jpg',
+    '/images/valve_cover_clean.jpg',
   ],
 
   // Engine Gaskets & Sealings (Прокладки ГБЦ, колектора)
   engine_gaskets: [
-    'https://content1.rozetka.com.ua/goods/images/big/189745632.jpg',
+    '/images/engine_gasket_clean.jpg',
   ],
 
   // Oil Seals & O-Rings (Сальник колінвала, розподільвала, манжета)
   oil_seals: [
-    '/images/bushings_clean.jpg',
+    '/images/oil_seal_clean.jpg',
   ],
 
   // Fuel Pumps (Бензонасос електричний / механічний)
   fuel_pump: [
     '/images/water_pump_clean.jpg',
+    '/images/carburetor_clean.jpg',
   ],
 
   // Fasteners: Bolts (Болти кріплення, болти генератора, болти колісні, болти супорта, болти головки)
@@ -442,33 +555,32 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
   // Lighting: Headlight Bulbs & LED (Лампи автомобільні, галогенки, світлодіоди)
   lighting_bulbs: [
     '/images/auto_bulb_clean.jpg',
-    'https://flash-led.com.ua/wp-content/uploads/2025/07/5243335916_avtomobilna-lampa-osram-600x792.webp',
   ],
 
   // Lighting: Headlights & Lanterns (Фари головного світла, задні ліхтарі, поворотники)
   optics_headlight: [
-    '/images/auto_bulb_clean.jpg',
-    'https://flash-led.com.ua/wp-content/uploads/2025/07/5243335916_avtomobilna-lampa-osram-600x792.webp',
+    '/images/headlight_clean.jpg',
   ],
 
   // Reflectors / Catadioptres (Світловідбивач, катафот)
   reflector: [
-    'https://i.etsystatic.com/24938719/r/il/7a1c0f/2551700331/il_fullxfull.2551700331_crnm.jpg',
+    '/images/auto_bulb_clean.jpg',
   ],
 
   // Mudflaps (Бризговики)
   mudflaps: [
-    'https://content2.rozetka.com.ua/goods/images/big/651507906.jpg',
+    '/images/dust_boot_clean.jpg',
+    '/images/car_mirror_clean.jpg',
   ],
 
   // Hood Bug Deflectors & Rain Guards (Мухобійка, дефлектор капота, вітровик)
   hood_deflector: [
-    'https://content.rozetka.com.ua/goods/images/big/469131587.jpg',
+    '/images/car_mirror_clean.jpg',
   ],
 
-  // Door Handles & Locks (Ручки дверей, замки механічні, замки запалювання)
+  // Door Handles, Window Regulators & Locks (Ручки дверей, замки механічні, склопідйомники)
   door_locks_handles: [
-    'https://www.samarins.com/glossary/img/door-lock-actuator-inside.jpg',
+    '/images/door_lock_handle_clean.jpg',
   ],
 
   // Sensors & Gauges (Датчики, термостати, лямбда)
@@ -476,24 +588,24 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
     '/images/auto_sensor_clean.jpg',
   ],
 
-  // Electrical Switches & Relays (Перемикачі, кнопки, тумблери, реле)
+  // Electrical Switches & Relays (Перемикачі, кнопки, тумблери, реле, проводка, розетки)
   switches: [
     '/images/car_switch_clean.jpg',
   ],
 
   // Car Audio: Head Units & Radios (Магнітоли, головні пристрої)
   car_audio: [
-    'https://m.media-amazon.com/images/I/71DYRFb7qXL._AC_.jpg',
+    '/images/car_switch_clean.jpg',
   ],
 
   // Car Audio: Speakers (Колонки, динаміки)
   car_speakers: [
-    'https://i5.walmartimages.com/seo/6-x-9-3-Ways-Coaxial-Oval-Car-Speakers-with-800W-Max-Power-KFC-6966S_be29e721-19da-4bd9-bfa4-4a7a2f60fe8c.34ffdb9f841fdb727e6f0c3773292cfa.jpeg',
+    '/images/car_switch_clean.jpg',
   ],
 
   // Car Displays & Monitors (Автомобільні монітори, дисплеї)
   car_displays: [
-    'https://m.media-amazon.com/images/I/71DYRFb7qXL._AC_.jpg',
+    '/images/car_switch_clean.jpg',
   ],
 
   // Car Horns & Buzzers (Сигнали звукові, клаксони)
@@ -501,87 +613,79 @@ export const ACCURATE_PART_PHOTOS: Record<string, string[]> = {
     '/images/auto_sensor_clean.jpg',
   ],
 
-  // Automotive Chemicals, Oils & Fluids (Масла, антифриз, тосол, омивач, герметик, шпаклівка)
+  // Automotive Chemicals, Oils & Fluids (Масла, антифриз, тосол, омивач, герметик, шпаклівка, антикор, мастіка)
   car_chemicals: [
-    'https://images.unsplash.com/photo-1615906655593-ad0386982a0f?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1620641788421-7a1c342ea42e?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1578328819058-b69f3a3b0f6b?auto=format&fit=crop&q=80&w=800',
+    '/images/car_fluids_clean.jpg',
   ],
 
-  // Gas String Trimmers & Lawn Mowers (Мотокоси, бензокоси, тримери)
+  // Gas String Trimmers, Chainsaws & Lawn Mowers (Мотокоси, бензокоси, бензопили, тримери)
   gas_trimmer: [
     '/images/gas_trimmer_clean.jpg',
+    '/images/gas_trimmer_1790338749084.jpg',
   ],
 
   // Tractor Parts: Linkage & 3-point hitch (Розкіс навіски, тяга навіски, вал ВОМ)
   tractor_parts: [
     '/images/tractor_hitch_clean.jpg',
-    'https://i.ebayimg.com/images/g/JAgAAOSwasJnN2HT/s-l1600.jpg',
+    '/images/clutch_disc_clean.jpg',
   ],
 
-  // Tools & Workshop Equipment (Ключі, знімачі, домкрати, інструмент)
+  // Tools & Workshop Equipment (Ключі, воротки, знімачі, домкрати, мітчики, інструмент)
   tools: [
-    'https://images.unsplash.com/photo-1530124566582-a618bc2615dc?auto=format&fit=crop&q=80&w=800',
+    '/images/tools_wrench_clean.jpg',
   ],
 
   // Spray Bottles & Dispensers (Пульверизатори, пляшки-розпилювачі)
   spray_bottles: [
-    'https://www.officecorporate.com.au/assets/full/ITA-I327.jpg?20210204031817',
-    'https://m.media-amazon.com/images/I/71q71EL6XnL._AC_SL1500_.jpg',
-    'https://s8580.pcdn.co/wp-content/uploads/2024/04/7112-Plastic-Spray-Bottle-Trigger-Trigger-Only.jpg',
+    '/images/spray_gun_clean.jpg',
+    '/images/car_fluids_clean.jpg',
   ],
 
   // Service Books & Manuals (Книги ТО, посібники)
   service_book: [
-    'https://images.unsplash.com/photo-1589829085413-56de8ae18c73?auto=format&fit=crop&q=80&w=800',
-    'https://images.unsplash.com/photo-1544716278-ca5e3f4abd8c?auto=format&fit=crop&q=80&w=800',
+    '/images/tools_wrench_clean.jpg',
   ],
 
   // Plumbing Faucets & Mixers (Змішувачі для кухні/ванни, гусак)
   plumbing_faucets: [
     '/images/plumbing_faucet_clean.jpg',
-    'https://water-mix.com.ua/content/images/22/800x800l80mc0/69257268063494.png',
   ],
 
   // Plumbing Showers (Душові лійки, шланги, стійки)
   plumbing_showers: [
     '/images/plumbing_shower_clean.jpg',
-    'https://cdn.27.ua/sc--media--prod/default/ce/a5/a0/cea5a07d-87c4-49db-b4e4-c8c6b2bd1211.jpg',
   ],
 
   // Plumbing Siphons & Traps (Сифони, трапи, гофри)
   plumbing_siphons: [
     '/images/plumbing_siphon_clean.jpg',
-    'https://content2.rozetka.com.ua/goods/images/big/511031076.jpg',
   ],
 
   // Toilet Valves & Mechanisms (Арматура бачка, впускний/зливний клапан)
   plumbing_toilet_valves: [
-    'https://content2.rozetka.com.ua/goods/images/big/511031076.jpg',
+    '/images/toilet_valve_clean.jpg',
   ],
 
   // Plumbing Pipes, Fittings & Sewer (Труби поліпропіленові, металопластикові, фітинги, каналізація)
   plumbing_pipes: [
+    '/images/plumbing_pipes_clean.jpg',
     '/images/plumbing_valve_clean.jpg',
-    'https://cdn.27.ua/sc--media--prod/default/58/a1/8f/58a18f0d-a4ec-468d-ba74-f30c81c47496.png',
-    'https://content1.rozetka.com.ua/goods/images/big/581445935.jpg',
   ],
 
   // Ball Valves & Shut-off Valves (Крани кульові сантехнічні, вентилі)
   plumbing_ball_valves: [
     '/images/plumbing_valve_clean.jpg',
-    'https://content1.rozetka.com.ua/goods/images/big/581445935.jpg',
   ],
 
   // Heating Radiators (Радіатори опалення секційні, рушникосушки)
   heating_radiators: [
     '/images/heating_radiator_clean.jpg',
-    'https://www.radiatortube.com/upload/6421/full-aluminum-radiator_529812.jpg',
   ],
 
   // Water Pumps: Submersible & Circulation (Насоси глибинні, свердловинні, циркуляційні)
   plumbing_pumps: [
     '/images/plumbing_pump_clean.jpg',
+    '/images/submersible_pump_clean.jpg',
   ],
 };
 
@@ -590,6 +694,34 @@ export const CURATED_CATEGORY_PHOTOS = ACCURATE_PART_PHOTOS;
 export const ALL_CURATED_PHOTO_URLS = new Set<string>(
   Object.values(ACCURATE_PART_PHOTOS).flat()
 );
+
+/**
+ * Byte-identical duplicate `_179033...` filenames that should be migrated to clean canonical studio assets
+ */
+export const DEPRECATED_CLONE_LOCAL_PATHS = new Set<string>([
+  '/images/auto_bolts_1790338782717.jpg',
+  '/images/auto_bulb_clean_1790339157130.jpg',
+  '/images/ball_joint_clean_1790339088875.jpg',
+  '/images/brake_shoes_1790338770419.jpg',
+  '/images/bushings_clean_1790339101271.jpg',
+  '/images/car_battery_1790338759654.jpg',
+  '/images/car_mirror_clean_1790339076267.jpg',
+  '/images/carburetor_clean_1790339051822.jpg',
+  '/images/drive_belt_clean_1790339129330.jpg',
+  '/images/exhaust_muffler_clean_1790339205957.jpg',
+  '/images/gas_trimmer_clean_1790339182478.jpg',
+  '/images/heating_radiator_clean_1790339297319.jpg',
+  '/images/oil_filter_clean_1790339142624.jpg',
+  '/images/plumbing_deep_pump_1790339284600.jpg',
+  '/images/plumbing_faucet_clean_1790339242441.jpg',
+  '/images/plumbing_shower_clean_1790339269201.jpg',
+  '/images/plumbing_siphon_clean_1790339257003.jpg',
+  '/images/plumbing_valve_brass_1790339195170.jpg',
+  '/images/shock_strut_clean_1790339113951.jpg',
+  '/images/tractor_hitch_link_1790339169431.jpg',
+  '/images/valve_cover_clean_1790339038411.jpg',
+  '/images/water_pump_clean_1790339063598.jpg',
+]);
 
 /**
  * Checks if a given image URL is an inappropriate stock photo, whole car photo,
@@ -633,105 +765,146 @@ export function isWatermarkedOrBadPhoto(url: string, productName: string = ''): 
     return true;
   }
 
-  // 6. Generic Unsplash IDs known to be inappropriate
-  if (GENERIC_UNSPLASH_IDS.some(id => cleanUrl.includes(id))) {
+  // 6. Legacy external stock/marketplace URLs & generic Unsplash IDs
+  if (
+    LEGACY_EXTERNAL_STOCK_DOMAINS.some(d => cleanUrl.includes(d)) ||
+    GENERIC_UNSPLASH_IDS.some(id => cleanUrl.includes(id)) ||
+    DEPRECATED_CLONE_LOCAL_PATHS.has(url.trim())
+  ) {
     return true;
   }
 
-  // 7. Power drill tool photo (photo-1581147036324) misassigned to non-power-tools
-  if (cleanUrl.includes('photo-1581147036324') || cleanUrl.includes('c17ac41dfa6c')) {
-    const isPowerDrill = nameLower.includes('шуруповерт') || nameLower.includes('дриль') || nameLower.includes('перфоратор');
-    if (!isPowerDrill) return true;
+  // 7. Semantic part-vs-photo mismatch guards (catches wrong studio/external photos even if previously approved)
+  if (nameLower.includes('подушк') || nameLower.includes('опора двигун') || nameLower.includes('опора кпп')) {
+    if (cleanUrl.includes('plumbing_shower')) return true;
   }
-
-  // 8. Amazon shock absorber photo (71UXxo0McNL) misassigned to non-suspension
-  if (cleanUrl.includes('71uxxo0mcnl')) {
-    const isShock = nameLower.includes('амортизатор') || nameLower.includes('стійк') || nameLower.includes('підвіск');
-    if (!isShock) return true;
+  if (
+    nameLower.includes('вороток') ||
+    nameLower.includes('інструмент') ||
+    nameLower.includes('мітчик') ||
+    nameLower.includes('знімач') ||
+    nameLower.includes('зварюв') ||
+    nameLower.includes('різак') ||
+    (nameLower.includes('ключ') && !nameLower.includes('замок') && !nameLower.includes('запалюван'))
+  ) {
+    if (cleanUrl.includes('spray_gun') || cleanUrl.includes('oil_filter') || cleanUrl.includes('wheel_bearing')) {
+      return true;
+    }
   }
-
-  // 9. KYB shock absorber photo assigned to non-suspension items
-  if (cleanUrl.includes('kyb.co.za') && !nameLower.includes('амортизатор') && !nameLower.includes('стійк') && !nameLower.includes('підвіск')) {
+  if (
+    nameLower.includes('мотор пічк') ||
+    nameLower.includes('мотор отоп') ||
+    nameLower.includes('вентилятор') ||
+    nameLower.includes('моторчик') ||
+    nameLower.includes('мо-стек')
+  ) {
+    if (!cleanUrl.includes('heater_blower_motor') && !cleanUrl.includes('water_pump') && !cleanUrl.includes('firebasestorage')) {
+      return true;
+    }
+  }
+  if (nameLower.includes('куліс') || nameLower.includes('кулис')) {
+    if (cleanUrl.includes('control_arm') || cleanUrl.includes('dust_boot') || cleanUrl.includes('upgradedvehicle')) {
+      return true;
+    }
+  }
+  if (
+    (nameLower.includes('двигун') || nameLower.includes('мотор')) &&
+    !nameLower.includes('пічк') &&
+    !nameLower.includes('отоп') &&
+    !nameLower.includes('масло') &&
+    !nameLower.includes('олива') &&
+    !nameLower.includes('коса') &&
+    !nameLower.includes('кришк')
+  ) {
+    if (cleanUrl.includes('valve_cover')) return true;
+  }
+  if (
+    nameLower.includes('каналізац') ||
+    nameLower.includes('сантех') ||
+    nameLower.includes('унітаз') ||
+    nameLower.includes('сіфон') ||
+    nameLower.includes('сифон') ||
+    nameLower.includes('ппр')
+  ) {
+    if (
+      cleanUrl.includes('valve_cover') ||
+      cleanUrl.includes('disc_brake_pads') ||
+      cleanUrl.includes('brake_') ||
+      cleanUrl.includes('alternator') ||
+      cleanUrl.includes('starter') ||
+      cleanUrl.includes('clutch')
+    ) {
+      return true;
+    }
+  }
+  if (
+    nameLower.includes('провід') ||
+    nameLower.includes('кабель') ||
+    nameLower.includes('роз-колод') ||
+    nameLower.includes('подовжувач') ||
+    nameLower.includes('розетк')
+  ) {
+    if (cleanUrl.includes('disc_brake_pads') || cleanUrl.includes('brake_shoes') || cleanUrl.includes('brake_linings')) {
+      return true;
+    }
+  }
+  if (
+    nameLower.includes('замок двер') ||
+    nameLower.includes('замок багаж') ||
+    nameLower.includes('ручка двер') ||
+    nameLower.includes('склопідйом') ||
+    nameLower.includes('двері')
+  ) {
+    if (cleanUrl.includes('car_switch') || cleanUrl.includes('drive_belt')) {
+      return true;
+    }
+  }
+  if (nameLower.includes('бензопил') || nameLower.includes('мотокос') || nameLower.includes('тример')) {
+    if (cleanUrl.includes('wheel_bearing') || cleanUrl.includes('auto_bolts')) {
+      return true;
+    }
+  }
+  if (
+    nameLower.includes('мастік') ||
+    nameLower.includes('антикор') ||
+    nameLower.includes('шпаклівк') ||
+    nameLower.includes('герметик')
+  ) {
+    if (cleanUrl.includes('wheel_bearing') || cleanUrl.includes('auto_bolts')) {
+      return true;
+    }
+  }
+  if (nameLower.includes('бризкалк') || nameLower.includes('бутилк') || nameLower.includes('пульверизатор')) {
+    if (cleanUrl.includes('tools_wrench') || cleanUrl.includes('wheel_bearing')) {
+      return true;
+    }
+  }
+  if ((nameLower.includes('пильовик') || nameLower.includes('пыльник')) && !nameLower.includes('супорт у зборі')) {
+    if (!cleanUrl.includes('dust_boot') && !cleanUrl.includes('bushings') && !cleanUrl.includes('firebasestorage')) return true;
+  }
+  if (nameLower.includes('підшипник') || nameLower.includes('маточин') || nameLower.includes('ступиц')) {
+    if (cleanUrl.includes('ball_joint')) return true;
+  }
+  if (nameLower.includes('патрубок')) {
+    if (
+      cleanUrl.includes('heater_core') ||
+      cleanUrl.includes('heating_radiator') ||
+      cleanUrl.includes('coolant_radiator') ||
+      cleanUrl.includes('radiatortube')
+    ) {
+      return true;
+    }
+  }
+  if (nameLower.includes('фарбувальн') || nameLower.includes('краскопульт') || (nameLower.includes('пістолет') && !nameLower.includes('монтаж'))) {
+    if (!cleanUrl.includes('spray_gun') && !cleanUrl.includes('firebasestorage')) return true;
+  }
+  if ((nameLower.includes('болт') || nameLower.includes('шайб') || nameLower.includes('гайк')) && !nameLower.includes('в зборі')) {
+    if (cleanUrl.includes('alternator') || cleanUrl.includes('starter') || cleanUrl.includes('brake_caliper') || cleanUrl.includes('cv_joint')) {
+      return true;
+    }
+  }
+  if (nameLower.includes('трос') && (cleanUrl.includes('brake_shoes') || cleanUrl.includes('clutch_disc'))) {
     return true;
-  }
-
-  // 10. Alternator photo (A0260263_1 or dcdieseltx.com) contains DC logo watermark and shows bolts
-  if (cleanUrl.includes('a0260263') || cleanUrl.includes('dcdieseltx.com') || cleanUrl.includes('dcdieseltx')) {
-    return true;
-  }
-
-  // 11. Brake caliper photo misassigned to bolts, pins, grease
-  if (cleanUrl.includes('fpkdqo7n5cojlq4m1aeum9lzwl3e46pbwlahzxvf')) {
-    const isBoltOrPin = nameLower.includes('болт') || nameLower.includes('палець') || nameLower.includes('мастило') || nameLower.includes('ремкомплект');
-    if (isBoltOrPin && !nameLower.includes('супорт у зборі')) return true;
-  }
-
-  // 12. NGK coil photo assigned to non-coil items (e.g. spark plug)
-  if (cleanUrl.includes('ngk-coil') && !nameLower.includes('котушк')) {
-    return true;
-  }
-
-  // 13. Brake shoes photo (0871670001679695320.jpg) - dark, poor quality
-  if (cleanUrl.includes('0871670001679695320') || cleanUrl.includes('ford.org.ua/upload')) {
-    return true;
-  }
-
-  // 14. Off-road LED pod light misassigned to non-lighting items
-  if (cleanUrl.includes('7-black-led-pods') && !nameLower.includes('фар') && !nameLower.includes('прожектор') && !nameLower.includes('led') && !nameLower.includes('світл')) {
-    return true;
-  }
-
-  // 15. Plumbing pipes misassigned to pumps or vice versa
-  if (cleanUrl.includes('files.glotr.uz') && !nameLower.includes('насос') && !nameLower.includes('помпа')) {
-    return true;
-  }
-
-  // 16. Pressure gauge sensor misassigned to car horns, sirens, light switches
-  if (cleanUrl.includes('sw_82304_1x') && (nameLower.includes('сигнал') || nameLower.includes('мигалк') || nameLower.includes('клаксон') || nameLower.includes('сірен') || nameLower.includes('перемикач'))) {
-    return true;
-  }
-
-  // 17. Misapplied Unsplash brake rotor on non-brake parts
-  if (cleanUrl.includes('photo-1600705722908-bab1e61c0b4d')) {
-    const isActualBrakeDisc = nameLower.includes('диск гальм') || nameLower.includes('гальмівний диск') || nameLower.includes('ротор');
-    if (!isActualBrakeDisc) return true;
-  }
-
-  // 18. Misapplied Unsplash fasteners on non-fastener items
-  if (cleanUrl.includes('photo-1518709268805-4e9042af9f23') || cleanUrl.includes('photo-1527443224154-c4a3942d3acf')) {
-    const isActualFastener = nameLower.includes('болт') || nameLower.includes('гайк') || nameLower.includes('шайб') ||
-      nameLower.includes('шпильк') || nameLower.includes('хомут') || nameLower.includes('саморіз') || nameLower.includes('гвинт');
-    if (!isActualFastener) return true;
-  }
-
-  // 19. Misapplied Unsplash faucets on fuel tanks or chemicals
-  if (cleanUrl.includes('photo-1584622650111-993a426fbf0a') || cleanUrl.includes('photo-1584622781564-1d987f7333c1') || cleanUrl.includes('photo-1618843479313')) {
-    const isActualFaucet = nameLower.includes('змішувач') || (nameLower.includes('кран') && !nameLower.includes('гальм') && !nameLower.includes('палив') && !nameLower.includes('бензо'));
-    if (!isActualFaucet) return true;
-  }
-
-  // 20. Misapplied shower head on automotive parts
-  if (cleanUrl.includes('photo-1507652313519-d4e9174996dd')) {
-    const isActualShower = nameLower.includes('душ') && !nameLower.includes('зчеплен') && !nameLower.includes('подушк');
-    if (!isActualShower) return true;
-  }
-
-  // 21. Car speakers photo misapplied to monitors, hazard triangles, picnic kits
-  if (cleanUrl.includes('car-speakers') || cleanUrl.includes('kfc-6966s')) {
-    const isSpeakers = nameLower.includes('колонк') || nameLower.includes('динамік') || nameLower.includes('акустик');
-    if (!isSpeakers) return true;
-  }
-
-  // 22. Car stereo photo misapplied to steering column shafts or monitors
-  if (cleanUrl.includes('71dyrfb7qxl')) {
-    const isStereoOrMonitor = nameLower.includes('магнітол') || nameLower.includes('монітор') || nameLower.includes('головний пристрій');
-    if (!isStereoOrMonitor) return true;
-  }
-
-  // 23. Passenger car CV joint misapplied to tractor shafts or gear levers
-  if (cleanUrl.includes('nwyaaoxyqfjthwwr')) {
-    const isPassengerCvJoint = nameLower.includes('шркш') || nameLower.includes('шрус') || nameLower.includes('граната') || nameLower.includes('піввісь');
-    if (!isPassengerCvJoint) return true;
   }
 
   return false;
@@ -759,386 +932,571 @@ function hashString(str: string): number {
  * 5. Audio displays/monitors are separated from speakers and stereo head units.
  * 6. Diverse photo arrays prevent duplicate clone appearances.
  */
-export function getCuratedFallback(
+export function getCandidateCuratedList(
   name: string = '',
   type: string = 'auto',
-  category: string = '',
-  id: string | number = ''
-): string {
+  category: string = ''
+): string[] {
   const text = (name + ' ' + category).toLowerCase();
-  const seed = hashString(String(id || '') + '::' + String(name || '') + '::' + String(category || ''));
-
-  const pick = (list?: string[]) => {
-    if (!list || list.length === 0) return ACCURATE_PART_PHOTOS.tools[0];
-    return list[seed % list.length];
-  };
 
   // ==========================================
   // PRIORITY 1: FASTENERS & HARDWARE
-  // Must be first! Avoids "Болт генератора" getting an alternator photo,
-  // "Болт супорта" getting a caliper, or "Болт карданного вала" getting a CV joint.
+  // Must be first! Avoids "Болт генератора" getting an alternator photo.
   // ==========================================
-  if (text.includes('болт колісн') || text.includes('колісний болт')) {
-    return pick(ACCURATE_PART_PHOTOS.fasteners_bolts);
-  }
-  if (text.includes('болт')) {
-    return pick(ACCURATE_PART_PHOTOS.fasteners_bolts);
+  if (text.includes('болт колісн') || text.includes('колісний болт') || text.includes('болт')) {
+    return ACCURATE_PART_PHOTOS.fasteners_bolts;
   }
   if (text.includes('шайб') || text.includes('гравер') || text.includes('гровер') || text.includes('шайба')) {
-    return pick(ACCURATE_PART_PHOTOS.fasteners_washers);
+    return ACCURATE_PART_PHOTOS.fasteners_washers;
   }
   if (text.includes('гайк') || text.includes('шпильк') || text.includes('хомут') || text.includes('саморіз') || text.includes('гвинт') || text.includes('метиз') || text.includes('стопорне кільце')) {
-    return pick(ACCURATE_PART_PHOTOS.fasteners_hardware);
+    return ACCURATE_PART_PHOTOS.fasteners_hardware;
   }
 
   // ==========================================
-  // PRIORITY 2: CABLES (Троси)
-  // Must precede brakes and clutch so "Трос ручника" / "Трос зчеплення" get cables!
+  // PRIORITY 1.5: EXPLICIT TOOLS & WORKSHOP EQUIPMENT
+  // Precedes filters so "Знімач фільтра" gets wrench tools rather than an oil filter!
+  // ==========================================
+  if (
+    text.includes('знімач') ||
+    text.includes('вороток') ||
+    text.includes('мітчик') ||
+    text.includes('зварювальн') ||
+    text.includes('різак') ||
+    text.includes('домкрат') ||
+    text.includes('інструмент') ||
+    text.includes('викрутк') ||
+    text.includes('плоскогубц') ||
+    (text.includes('ключ') && !text.includes('замок') && !text.includes('запалюван'))
+  ) {
+    return ACCURATE_PART_PHOTOS.tools;
+  }
+
+  // ==========================================
+  // PRIORITY 1.8: EXPLICIT PLUMBING BEFORE AUTO PART WORDS
+  // Prevents "Каналізаційна прокладка" -> engine valve cover or "Провід роз-колодка" -> brake pads!
+  // ==========================================
+  if (
+    type === 'plumbing' ||
+    text.includes('каналізац') ||
+    text.includes('сантех') ||
+    text.includes('змішувач') ||
+    text.includes('гусак') ||
+    text.includes('сифон') ||
+    text.includes('сіфон') ||
+    text.includes('трап') ||
+    text.includes('унітаз') ||
+    text.includes('арматура бачка') ||
+    text.includes('ппр') ||
+    text.includes('поліпропілен')
+  ) {
+    if (text.includes('змішувач') || text.includes('гусак')) return ACCURATE_PART_PHOTOS.plumbing_faucets;
+    if (/\bдуш|душов|лійк/i.test(text) && !text.includes('подуш') && !text.includes('зчеплен')) return ACCURATE_PART_PHOTOS.plumbing_showers;
+    if (text.includes('сифон') || text.includes('сіфон') || text.includes('трап') || text.includes('каналізац') || text.includes('прокладк')) {
+      return ACCURATE_PART_PHOTOS.plumbing_siphons;
+    }
+    if (text.includes('арматура бачка') || text.includes('унітаз') || text.includes('клапан впускний') || text.includes('клапан зливний')) {
+      return ACCURATE_PART_PHOTOS.plumbing_toilet_valves;
+    }
+    if (text.includes('радіатор')) return ACCURATE_PART_PHOTOS.heating_radiators;
+    if (text.includes('насос')) return ACCURATE_PART_PHOTOS.plumbing_pumps;
+    if (text.includes('кран') || text.includes('вентиль')) return ACCURATE_PART_PHOTOS.plumbing_ball_valves;
+    return ACCURATE_PART_PHOTOS.plumbing_pipes;
+  }
+
+  // ==========================================
+  // PRIORITY 1.9: ELECTRICAL WIRING & MOUNTS (Avoids ПоДУШка -> Душ & роз-КОЛОДКА -> Brake Pads!)
+  // ==========================================
+  if (text.includes('провід') || text.includes('кабель') || text.includes('роз-колод') || text.includes('подовжувач') || text.includes('розетк') || text.includes('клем')) {
+    return ACCURATE_PART_PHOTOS.switches;
+  }
+  if (text.includes('подушк') || text.includes('опора двигун') || text.includes('опора кпп') || text.includes('сайлентблок') || text.includes('втулк')) {
+    return ACCURATE_PART_PHOTOS.bushings;
+  }
+
+  // ==========================================
+  // PRIORITY 2: CABLES & HEATER BLOWER MOTORS
   // ==========================================
   if (text.includes('трос') || text.includes('тросик')) {
-    return pick(ACCURATE_PART_PHOTOS.cables);
+    return ACCURATE_PART_PHOTOS.cables;
+  }
+  if (
+    text.includes('мотор пічк') ||
+    text.includes('мотор отоп') ||
+    text.includes('моторчик') ||
+    text.includes('вентилятор') ||
+    text.includes('мотор склопід') ||
+    text.includes('мо-стек')
+  ) {
+    return ACCURATE_PART_PHOTOS.heater_blower_motor;
+  }
+
+  // ==========================================
+  // PRIORITY 2.5: HOSES, PATRUBOK & INTAKE DUCTS (Патрубки: сапуна, повітряні, пічки, радіатора)
+  // Precedes filters & radiators so "Патрубок повітряного фільтра" and "Патрубок радіатора пічки" match accurately!
+  // ==========================================
+  if (
+    text.includes('патрубок') ||
+    text.includes('патрубк') ||
+    (text.includes('шланг') && !text.includes('гальм') && !text.includes('душ'))
+  ) {
+    if (text.includes('сапун') || text.includes('вентиляц') || text.includes('картер')) {
+      return ACCURATE_PART_PHOTOS.breather_hose;
+    }
+    if (
+      text.includes('повітр') ||
+      text.includes('воздуш') ||
+      text.includes('фільтр') ||
+      text.includes('фильтр') ||
+      text.includes('дросел') ||
+      text.includes('турб') ||
+      text.includes('інтеркул') ||
+      text.includes('гофр')
+    ) {
+      return ACCURATE_PART_PHOTOS.air_intake_hose;
+    }
+    if (text.includes('силікон') || text.includes('силикон')) {
+      return ACCURATE_PART_PHOTOS.silicone_hose;
+    }
+    if (
+      text.includes('комплект') ||
+      text.includes('к-т') ||
+      text.includes('набір') ||
+      text.includes('вер +низ') ||
+      text.includes('верх+низ') ||
+      text.includes('верх + низ') ||
+      text.includes('верх/низ') ||
+      text.includes('верх і низ') ||
+      text.includes('верх+ниж') ||
+      (text.includes('верх') && text.includes('низ'))
+    ) {
+      return ACCURATE_PART_PHOTOS.radiator_hose_kit;
+    }
+    if (text.includes('пічк') || text.includes('печк') || text.includes('обігрів') || text.includes('отоп')) {
+      if (text.includes('підвод') || text.includes('подвод') || text.includes('вхід') || text.includes('вход')) {
+        return ACCURATE_PART_PHOTOS.heater_hose_inlet;
+      }
+      if (
+        text.includes('відвід') ||
+        text.includes('отвод') ||
+        text.includes('вихід') ||
+        text.includes('выход') ||
+        text.includes('обратк')
+      ) {
+        return ACCURATE_PART_PHOTOS.heater_hose_outlet;
+      }
+      return ACCURATE_PART_PHOTOS.heater_hose;
+    }
+    return ACCURATE_PART_PHOTOS.radiator_hose;
   }
 
   // ==========================================
   // PRIORITY 3: FILTERS (Фільтри)
   // ==========================================
-  if (text.includes('фільтр') || text.includes('фильтр')) {
+  if ((text.includes('фільтр') || text.includes('фильтр')) && !text.includes('гофр')) {
     if (text.includes('маслян') || text.includes('масла') || text.includes('олив')) {
-      return pick(ACCURATE_PART_PHOTOS.filter_oil);
+      return ACCURATE_PART_PHOTOS.filter_oil;
     }
     if (text.includes('повітр') || text.includes('воздуш')) {
-      return pick(ACCURATE_PART_PHOTOS.filter_air);
+      return ACCURATE_PART_PHOTOS.filter_air;
     }
     if (text.includes('палив') || text.includes('топлив') || text.includes('дизел') || text.includes('бензин')) {
-      return pick(ACCURATE_PART_PHOTOS.filter_fuel);
+      return ACCURATE_PART_PHOTOS.filter_fuel;
     }
     if (text.includes('салон') || text.includes('кондиціонер')) {
-      return pick(ACCURATE_PART_PHOTOS.filter_cabin);
+      return ACCURATE_PART_PHOTOS.filter_cabin;
     }
-    if (text.includes('вод') || text.includes('аква') || type === 'plumbing') {
-      return pick(ACCURATE_PART_PHOTOS.filter_water);
+    if (text.includes('вод') || text.includes('аква')) {
+      return ACCURATE_PART_PHOTOS.filter_water;
     }
-    return pick(ACCURATE_PART_PHOTOS.filter_oil);
+    return ACCURATE_PART_PHOTOS.filter_oil;
+  }
+
+  // ==========================================
+  // PRIORITY 3.5: DUST BOOTS & SPRAY BOTTLES / GUNS / BEARINGS
+  // ==========================================
+  if (
+    text.includes('пильовик') ||
+    text.includes('пыльник') ||
+    (text.includes('чохол') &&
+      (text.includes('шркш') || text.includes('шрус') || text.includes('куліс') || text.includes('захисн') || text.includes('рульов') || text.includes('вибор') || text.includes('шток')))
+  ) {
+    return ACCURATE_PART_PHOTOS.dust_boot;
+  }
+  if (text.includes('підшипник') || text.includes('ступиц') || text.includes('маточин')) {
+    return ACCURATE_PART_PHOTOS.bearing;
+  }
+  if (text.includes('фарбувальн') || text.includes('краскопульт') || text.includes('аерограф') || (text.includes('пістолет') && !text.includes('монтаж'))) {
+    return ACCURATE_PART_PHOTOS.spray_gun;
+  }
+  if (text.includes('бризкалк') || text.includes('бутилк') || text.includes('пульверизатор') || text.includes('пляшка')) {
+    return ACCURATE_PART_PHOTOS.spray_bottles;
   }
 
   // ==========================================
   // PRIORITY 4: TIRES, WHEELS & RIMS
-  // Must precede general tools so tires don't get power drills!
   // ==========================================
   if (text.includes('шина') || text.includes('покришк') || (text.includes('колес') && !text.includes('рульов')) || text.includes('диск колісн') || text.includes('диск сталев') || text.includes('диск лит') || text.includes('ковпак') || text.includes('камера автомобільн')) {
-    return pick(ACCURATE_PART_PHOTOS.tires_wheels);
+    return ACCURATE_PART_PHOTOS.tires_wheels;
   }
 
   // ==========================================
-  // PRIORITY 5: WIPER BLADES (Двірники, склоочисники)
+  // PRIORITY 5: WIPER BLADES & GEAR SHIFTER LINKAGE (Куліса КПП)
   // ==========================================
+  if (text.includes('куліс') || text.includes('кулис') || text.includes('важіль кпп') || text.includes('шток кпп') || text.includes('перемикання передач')) {
+    return ACCURATE_PART_PHOTOS.gear_shifter;
+  }
   if (text.includes('двірник') || text.includes('склоочисник') || (text.includes('щітк') && !text.includes('генератор') && !text.includes('стартер')) || text.includes('повідець')) {
-    return pick(ACCURATE_PART_PHOTOS.wipers);
+    return ACCURATE_PART_PHOTOS.wipers;
   }
 
   // ==========================================
-  // PRIORITY 6: STEERING (Рульове керування)
+  // PRIORITY 6: DOOR HANDLES, LOCKS & WINDOW REGULATORS (before steering/rollers)
+  // ==========================================
+  if (text.includes('ручка двер') || text.includes('замок двер') || text.includes('замок багаж') || text.includes('замок капот') || text.includes('замок запалюван') || text.includes('склопідйом') || text.includes('двері')) {
+    return ACCURATE_PART_PHOTOS.door_locks_handles;
+  }
+
+  // ==========================================
+  // PRIORITY 6.5: STEERING (Рульове керування)
   // ==========================================
   if (text.includes('рульов') || text.includes('рулев') || text.includes('рейка рульов') || text.includes('наконечник') || text.includes('трапеці') || text.includes('кермо') || text.includes('шаров')) {
-    return pick(ACCURATE_PART_PHOTOS.steering);
+    return ACCURATE_PART_PHOTOS.steering;
   }
 
   // ==========================================
   // PRIORITY 7: BRAKING SYSTEM (Гальмівна система)
   // ==========================================
-  if ((text.includes('накладк') || text.includes('накладок')) && (text.includes('ручник') || text.includes('гальм') || text.includes('колодк'))) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_linings || ACCURATE_PART_PHOTOS.brakes_shoes);
-  }
   if ((text.includes('накладк') || text.includes('накладок')) && !text.includes('педал') && !text.includes('порог') && !text.includes('бампер')) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_linings || ACCURATE_PART_PHOTOS.brakes_shoes);
+    return ACCURATE_PART_PHOTOS.brakes_linings;
   }
   if (text.includes('ручник') && !text.includes('трос')) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_shoes);
+    return ACCURATE_PART_PHOTOS.brakes_shoes;
   }
-  if (text.includes('колодк') && !text.includes('клемн')) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_pads);
+  if (text.includes('колодк') && !text.includes('клемн') && !text.includes('роз-колод')) {
+    return ACCURATE_PART_PHOTOS.brakes_pads;
   }
   if (text.includes('диск гальм') || text.includes('гальмівний диск') || text.includes('ротор')) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_disc);
+    return ACCURATE_PART_PHOTOS.brakes_disc;
   }
   if (text.includes('барабан гальм') || text.includes('гальмівний барабан')) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_drum);
+    return ACCURATE_PART_PHOTOS.brakes_drum;
   }
   if (text.includes('супорт') || (text.includes('циліндр') && text.includes('гальм'))) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_caliper);
+    return ACCURATE_PART_PHOTOS.brakes_caliper;
   }
   if ((text.includes('шланг') || text.includes('трубк')) && text.includes('гальм')) {
-    return pick(ACCURATE_PART_PHOTOS.brakes_hose_tube);
+    return ACCURATE_PART_PHOTOS.brakes_hose_tube;
   }
 
   // ==========================================
   // PRIORITY 8: LIGHTING & OPTICS
   // ==========================================
   if (text.includes('катафот') || text.includes('світловідбивач') || text.includes('катафоти') || text.includes('відбивач')) {
-    return pick(ACCURATE_PART_PHOTOS.reflector);
+    return ACCURATE_PART_PHOTOS.reflector;
   }
   if (text.includes('лампа') || text.includes('лампочк') || text.includes('галоген') || text.includes('ксенон') || text.includes('h4') || text.includes('h7') || text.includes('h1')) {
-    return pick(ACCURATE_PART_PHOTOS.lighting_bulbs);
+    return ACCURATE_PART_PHOTOS.lighting_bulbs;
   }
   if (text.includes('фара') || text.includes('ліхтар') || text.includes('поворотник') || text.includes('покажчик поворот') || text.includes('габарит') || text.includes('стоп-сигнал') || text.includes('протитуман')) {
-    return pick(ACCURATE_PART_PHOTOS.optics_headlight);
+    return ACCURATE_PART_PHOTOS.optics_headlight;
   }
 
   // ==========================================
-  // PRIORITY 9: BODY, GLASS, MIRRORS & ACCESSORIES
+  // PRIORITY 9: BODY, GLASS & MIRRORS
   // ==========================================
   if (text.includes('дефлектор') || text.includes('мухобійк') || text.includes('вітровик')) {
-    return pick(ACCURATE_PART_PHOTOS.hood_deflector);
+    return ACCURATE_PART_PHOTOS.hood_deflector;
   }
   if (text.includes('бризговик') || text.includes('бризковик')) {
-    return pick(ACCURATE_PART_PHOTOS.mudflaps);
+    return ACCURATE_PART_PHOTOS.mudflaps;
   }
   if (text.includes('дзеркал')) {
-    return pick(ACCURATE_PART_PHOTOS.mirrors);
+    return ACCURATE_PART_PHOTOS.mirrors;
   }
   if (text.includes('скло лобов') || text.includes('лобове скло') || text.includes('автоскло') || text.includes('скло задн') || (text.includes('скло') && !text.includes('омивач') && !text.includes('очисник'))) {
-    return pick(ACCURATE_PART_PHOTOS.auto_glass);
-  }
-  if (text.includes('ручка двер') || text.includes('замок двер') || text.includes('замок багажник') || text.includes('замок капот') || text.includes('замок запалюван')) {
-    return pick(ACCURATE_PART_PHOTOS.door_locks_handles);
+    return ACCURATE_PART_PHOTOS.auto_glass;
   }
 
   // ==========================================
   // PRIORITY 10: CLUTCH & TRANSMISSION
   // ==========================================
   if (text.includes('корзина зчеплен') || text.includes('кошик зчеплен') || text.includes('лапки зчеплен')) {
-    return pick(ACCURATE_PART_PHOTOS.clutch_cover);
+    return ACCURATE_PART_PHOTOS.clutch_cover;
   }
   if (text.includes('диск зчеплен')) {
-    return pick(ACCURATE_PART_PHOTOS.clutch_disc);
+    return ACCURATE_PART_PHOTOS.clutch_disc;
   }
   if (text.includes('вижимн') || text.includes('вижимний')) {
-    return pick(ACCURATE_PART_PHOTOS.clutch_release_bearing);
-  }
-  if (text.includes('куліс') || text.includes('важіль кпп') || text.includes('шток кпп') || text.includes('перемикання передач')) {
-    return pick(ACCURATE_PART_PHOTOS.gear_shifter);
+    return ACCURATE_PART_PHOTOS.clutch_release_bearing;
   }
   if (text.includes('шркш') || text.includes('шрус') || text.includes('гранат') || text.includes('піввіс') || text.includes('полуось') || text.includes('кардан') || text.includes('роздавальн')) {
-    return pick(ACCURATE_PART_PHOTOS.drive_shaft);
+    return ACCURATE_PART_PHOTOS.drive_shaft;
   }
 
   // ==========================================
   // PRIORITY 11: SUSPENSION & CHASSIS
   // ==========================================
   if (text.includes('амортизатор') || text.includes('стійка підвіск')) {
-    return pick(ACCURATE_PART_PHOTOS.shock_absorber);
+    return ACCURATE_PART_PHOTOS.shock_absorber;
   }
   if (text.includes('важіль') || text.includes('вісь') || text.includes('ричаг') || text.includes('тяга підвіск') || text.includes('стабілізатор')) {
-    return pick(ACCURATE_PART_PHOTOS.suspension_arm);
+    return ACCURATE_PART_PHOTOS.suspension_arm;
   }
   if (text.includes('пружин')) {
-    return pick(ACCURATE_PART_PHOTOS.springs);
-  }
-  if (text.includes('підшипник') || text.includes('ступиц') || text.includes('маточин')) {
-    return pick(ACCURATE_PART_PHOTOS.bearing);
-  }
-  if (text.includes('сайлентблок') || text.includes('втулк') || text.includes('подушка підвіск') || text.includes('опора двигун')) {
-    return pick(ACCURATE_PART_PHOTOS.bushings);
+    return ACCURATE_PART_PHOTOS.springs;
   }
 
   // ==========================================
-  // PRIORITY 12: ENGINE & COOLING SYSTEM
+  // PRIORITY 12: ENGINE, VALVES, PISTONS & COOLING SYSTEM
   // ==========================================
   if ((text.includes('кришка') && (text.includes('клапан') || text.includes('кл '))) || text.includes('клапанна кришка')) {
-    return pick(ACCURATE_PART_PHOTOS.valve_cover);
+    return ACCURATE_PART_PHOTOS.valve_cover;
   }
-  if (text.includes('клапан') && !text.includes('кришка') && !text.includes('гальм') && type !== 'plumbing') {
-    return pick(ACCURATE_PART_PHOTOS.engine_valves);
+  if (
+    text.includes('поршн') ||
+    text.includes('поршень') ||
+    text.includes('шатун') ||
+    text.includes('колінвал') ||
+    text.includes('розподільвал') ||
+    ((text.includes('двигун') || text.includes('мотор')) && !text.includes('пічк') && !text.includes('отоп') && !text.includes('масло') && !text.includes('олива') && !text.includes('коса'))
+  ) {
+    return ACCURATE_PART_PHOTOS.engine_piston_parts;
+  }
+  if (text.includes('клапан') && !text.includes('кришка') && !text.includes('гальм')) {
+    return ACCURATE_PART_PHOTOS.engine_valves;
   }
   if (text.includes('прокладк') || text.includes('гбц')) {
-    return pick(ACCURATE_PART_PHOTOS.engine_gaskets);
+    return ACCURATE_PART_PHOTOS.engine_gaskets;
   }
   if (text.includes('сальник') || text.includes('манжет')) {
-    return pick(ACCURATE_PART_PHOTOS.oil_seals);
+    return ACCURATE_PART_PHOTOS.oil_seals;
   }
-  if (text.includes('пильовик') || text.includes('пыльник') || (text.includes('чохол') && (text.includes('шркш') || text.includes('шрус') || text.includes('куліс') || text.includes('захисн') || text.includes('рульов')))) {
-    return pick(ACCURATE_PART_PHOTOS.dust_boot);
-  }
-  if (text.includes('патрубок') || (text.includes('шланг') && !text.includes('гальм') && !text.includes('душ') && type !== 'plumbing')) {
-    return pick(ACCURATE_PART_PHOTOS.radiator_hose);
-  }
-  if (text.includes('фарбувальн') || text.includes('краскопульт') || text.includes('аерограф') || (text.includes('пістолет') && !text.includes('монтаж') && type !== 'plumbing')) {
-    return pick(ACCURATE_PART_PHOTOS.spray_gun);
+  if (text.includes('патрубок') || (text.includes('шланг') && !text.includes('гальм') && !text.includes('душ'))) {
+    return ACCURATE_PART_PHOTOS.radiator_hose;
   }
   if (text.includes('ремінь') || text.includes('ремень')) {
-    return pick(ACCURATE_PART_PHOTOS.drive_belt);
+    return ACCURATE_PART_PHOTOS.drive_belt;
   }
   if (text.includes('ролик') || text.includes('шків') || text.includes('натягувач') || text.includes('натяжн')) {
-    return pick(ACCURATE_PART_PHOTOS.tensioner_roller);
+    return ACCURATE_PART_PHOTOS.tensioner_roller;
   }
   if (text.includes('радіатор') && (text.includes('пічк') || text.includes('обігрів'))) {
-    return pick(ACCURATE_PART_PHOTOS.heater_radiator);
+    return ACCURATE_PART_PHOTOS.heater_radiator;
   }
-  if (text.includes('радіатор') && !text.includes('опален') && type !== 'plumbing') {
-    return pick(ACCURATE_PART_PHOTOS.cooling_radiator);
+  if (text.includes('радіатор') && !text.includes('опален')) {
+    return ACCURATE_PART_PHOTOS.cooling_radiator;
   }
   if (text.includes('термостат')) {
-    return pick(ACCURATE_PART_PHOTOS.thermostat);
+    return ACCURATE_PART_PHOTOS.thermostat;
   }
   if (text.includes('помпа') || (text.includes('насос') && text.includes('охолоджен'))) {
-    return pick(ACCURATE_PART_PHOTOS.water_pump);
+    return ACCURATE_PART_PHOTOS.water_pump;
   }
   if (text.includes('бачок') || text.includes('розширювальн')) {
-    return pick(ACCURATE_PART_PHOTOS.coolant_tank);
+    return ACCURATE_PART_PHOTOS.coolant_tank;
   }
   if (text.includes('глушник') || text.includes('резонатор') || text.includes('вихлоп') || text.includes('штани глушник') || text.includes('гофра')) {
-    return pick(ACCURATE_PART_PHOTOS.exhaust_muffler);
+    return ACCURATE_PART_PHOTOS.exhaust_muffler;
   }
 
   // ==========================================
   // PRIORITY 13: ELECTRICAL & IGNITION
   // ==========================================
   if (text.includes('щітк') && (text.includes('генератор') || text.includes('стартер') || text.includes('вузол') || text.includes('колектор') || text.includes('струмознім'))) {
-    return pick(ACCURATE_PART_PHOTOS.generator_brushes);
+    return ACCURATE_PART_PHOTOS.generator_brushes;
   }
   if (text.includes('щітковий вузол') || text.includes('щіткотримач')) {
-    return pick(ACCURATE_PART_PHOTOS.generator_brushes);
+    return ACCURATE_PART_PHOTOS.generator_brushes;
   }
   if (text.includes('акумулятор') || text.includes('акб') || text.includes('battery') || text.includes('платін') || text.includes('оверон') || text.includes('zap') || text.includes('75ah') || text.includes('60ah') || text.includes('100ah')) {
-    return pick(ACCURATE_PART_PHOTOS.battery);
+    return ACCURATE_PART_PHOTOS.battery;
   }
   if (text.includes('пуско-заряд') || text.includes('зарядний пристрій')) {
-    return pick(ACCURATE_PART_PHOTOS.battery_charger);
+    return ACCURATE_PART_PHOTOS.battery_charger;
   }
-  if (text.includes('генератор') && !text.includes('болт')) {
-    return pick(ACCURATE_PART_PHOTOS.alternator);
+  if (text.includes('генератор')) {
+    return ACCURATE_PART_PHOTOS.alternator;
   }
-  if (text.includes('стартер') && !text.includes('болт')) {
-    return pick(ACCURATE_PART_PHOTOS.starter);
+  if (text.includes('стартер')) {
+    return ACCURATE_PART_PHOTOS.starter;
   }
   if (text.includes('свічка') || text.includes('свічки') || text.includes('бронепровод')) {
-    return pick(ACCURATE_PART_PHOTOS.spark_plug);
+    return ACCURATE_PART_PHOTOS.spark_plug;
   }
   if (text.includes('котушк')) {
-    return pick(ACCURATE_PART_PHOTOS.ignition_coil);
+    return ACCURATE_PART_PHOTOS.ignition_coil;
   }
   if (text.includes('трамблер') || text.includes('комутатор')) {
-    return pick(ACCURATE_PART_PHOTOS.ignition_distributor);
+    return ACCURATE_PART_PHOTOS.ignition_distributor;
   }
   if (text.includes('перемикач') || text.includes('кнопк') || text.includes('тумблер') || text.includes('реле')) {
-    return pick(ACCURATE_PART_PHOTOS.switches);
+    return ACCURATE_PART_PHOTOS.switches;
   }
-  if (text.includes('датчик') || text.includes('лямбда') || text.includes('термостат')) {
-    return pick(ACCURATE_PART_PHOTOS.sensors);
+  if (text.includes('датчик') || text.includes('лямбда')) {
+    return ACCURATE_PART_PHOTOS.sensors;
   }
   if (text.includes('сигнал') || text.includes('клаксон') || text.includes('сирена') || text.includes('гудок')) {
-    return pick(ACCURATE_PART_PHOTOS.car_horn);
+    return ACCURATE_PART_PHOTOS.car_horn;
   }
 
   // ==========================================
   // PRIORITY 14: MULTIMEDIA, AUDIO & DISPLAYS
   // ==========================================
   if (text.includes('монітор') || text.includes('дисплей') || text.includes('екран')) {
-    return pick(ACCURATE_PART_PHOTOS.car_displays);
+    return ACCURATE_PART_PHOTOS.car_displays;
   }
   if (text.includes('магнітол') || text.includes('автомагнітол') || text.includes('мультимедіа')) {
-    return pick(ACCURATE_PART_PHOTOS.car_audio);
+    return ACCURATE_PART_PHOTOS.car_audio;
   }
   if (text.includes('колонк') || text.includes('динамік') || text.includes('акустик')) {
-    return pick(ACCURATE_PART_PHOTOS.car_speakers);
+    return ACCURATE_PART_PHOTOS.car_speakers;
   }
 
   // ==========================================
   // PRIORITY 15: FUEL SYSTEM
   // ==========================================
   if (text.includes('карбюратор') || text.includes('дросел')) {
-    return pick(ACCURATE_PART_PHOTOS.carburetor);
+    return ACCURATE_PART_PHOTOS.carburetor;
   }
   if (text.includes('бензонасос') || (text.includes('паливний') && text.includes('насос'))) {
-    return pick(ACCURATE_PART_PHOTOS.fuel_pump);
+    return ACCURATE_PART_PHOTOS.fuel_pump;
   }
 
   // ==========================================
   // PRIORITY 16: OILS, FLUIDS & CHEMICALS
   // ==========================================
-  if (text.includes('масло') || text.includes('олива') || text.includes('мастило') || text.includes('літол') || text.includes('солідол') || text.includes('антифриз') || text.includes('тосол') || text.includes('омивач') || text.includes('герметик') || text.includes('шпаклівк') || text.includes('присадк')) {
-    return pick(ACCURATE_PART_PHOTOS.car_chemicals);
+  if (
+    text.includes('масло') ||
+    text.includes('олива') ||
+    text.includes('мастило') ||
+    text.includes('мастік') ||
+    text.includes('антикор') ||
+    text.includes('літол') ||
+    text.includes('солідол') ||
+    text.includes('антифриз') ||
+    text.includes('тосол') ||
+    text.includes('омивач') ||
+    text.includes('герметик') ||
+    text.includes('шпаклівк') ||
+    text.includes('присадк') ||
+    text.includes('клей') ||
+    text.includes('фарба') ||
+    text.includes('грунт') ||
+    text.includes('емаль') ||
+    text.includes('wd-40')
+  ) {
+    return ACCURATE_PART_PHOTOS.car_chemicals;
   }
 
   // ==========================================
-  // PRIORITY 17: SPRAY BOTTLES & BOOKS
+  // PRIORITY 17: BOOKS & GARDEN / TRACTOR EQUIPMENT
   // ==========================================
-  if (text.includes('пульверизатор') || text.includes('пляшка-бризкалка') || text.includes('пляшка-розпилювач') || text.includes('розпилювач')) {
-    return pick(ACCURATE_PART_PHOTOS.spray_bottles);
-  }
   if (text.includes('книг') || text.includes('посібник') || text.includes('інструкці') || text.includes('облік')) {
-    return pick(ACCURATE_PART_PHOTOS.service_book);
+    return ACCURATE_PART_PHOTOS.service_book;
   }
-
-  // ==========================================
-  // PRIORITY 18: GARDEN & TRACTOR EQUIPMENT
-  // ==========================================
-  if (text.includes('коса') || text.includes('тример') || text.includes('мотокос') || text.includes('бензокос') || text.includes('газонокосар')) {
-    return pick(ACCURATE_PART_PHOTOS.gas_trimmer);
+  if (text.includes('бензопил') || text.includes('коса') || text.includes('тример') || text.includes('мотокос') || text.includes('бензокос') || text.includes('газонокосар')) {
+    return ACCURATE_PART_PHOTOS.gas_trimmer;
   }
   if (text.includes('навіск') || text.includes('розкіс') || text.includes('вом') || text.includes('трактор')) {
-    return pick(ACCURATE_PART_PHOTOS.tractor_parts);
+    return ACCURATE_PART_PHOTOS.tractor_parts;
   }
 
   // ==========================================
-  // PRIORITY 19: PLUMBING
+  // PRIORITY 18: REMAINING PLUMBING & WATER
   // ==========================================
-  if (text.includes('змішувач') || text.includes('гусак')) {
-    return pick(ACCURATE_PART_PHOTOS.plumbing_faucets);
+  if (/\bдуш|душов/i.test(text) && !text.includes('подуш') && !text.includes('зчеплен')) {
+    return ACCURATE_PART_PHOTOS.plumbing_showers;
   }
-  if (text.includes('душ') || (text.includes('лійк') && !text.includes('зчеплен'))) {
-    return pick(ACCURATE_PART_PHOTOS.plumbing_showers);
+  if (text.includes('радіатор') && text.includes('опален')) {
+    return ACCURATE_PART_PHOTOS.heating_radiators;
   }
-  if (text.includes('сифон') || text.includes('трап') || text.includes('гофра')) {
-    return pick(ACCURATE_PART_PHOTOS.plumbing_siphons);
+  if (text.includes('кран') && (text.includes('кульов') || text.includes('шаров'))) {
+    return ACCURATE_PART_PHOTOS.plumbing_ball_valves;
   }
-  if (text.includes('арматура бачка') || text.includes('клапан впускний') || text.includes('клапан зливний')) {
-    return pick(ACCURATE_PART_PHOTOS.plumbing_toilet_valves);
+  if (text.includes('насос') && (text.includes('водопостачан') || text.includes('дренаж') || text.includes('свердловин') || text.includes('циркуляц'))) {
+    return ACCURATE_PART_PHOTOS.plumbing_pumps;
   }
-  if (text.includes('радіатор') && (type === 'plumbing' || text.includes('опален') || text.includes('сантех'))) {
-    return pick(ACCURATE_PART_PHOTOS.heating_radiators);
-  }
-  if (text.includes('кран') && (text.includes('кульов') || text.includes('шаров') || type === 'plumbing')) {
-    return pick(ACCURATE_PART_PHOTOS.plumbing_ball_valves);
-  }
-  if (text.includes('насос') && (type === 'plumbing' || text.includes('водопостачан') || text.includes('дренаж') || text.includes('свердловин') || text.includes('циркуляц'))) {
-    return pick(ACCURATE_PART_PHOTOS.plumbing_pumps);
-  }
-  if (text.includes('труб') || text.includes('фітинг') || text.includes('муфт') || text.includes('трійник') || text.includes('каналізац')) {
-    return pick(ACCURATE_PART_PHOTOS.plumbing_pipes);
+  if (text.includes('труб') || text.includes('фітинг') || text.includes('муфт') || text.includes('трійник')) {
+    return ACCURATE_PART_PHOTOS.plumbing_pipes;
   }
 
   // ==========================================
-  // PRIORITY 20: TOOLS & WORKSHOP
+  // PRIORITY 19: REMAINING TOOLS & HARDWARE
   // ==========================================
-  if (text.includes('ключ') || text.includes('знімач') || text.includes('домкрат') || text.includes('інструмент') || text.includes('свердл') || text.includes('викрутк') || text.includes('плоскогубц')) {
-    return pick(ACCURATE_PART_PHOTOS.tools);
+  if (text.includes('свердл') || text.includes('насадка') || text.includes('набір')) {
+    return ACCURATE_PART_PHOTOS.tools;
   }
 
   // Intelligent category fallbacks
   const catLower = category.toLowerCase();
-  if (catLower.includes('гальм')) return pick(ACCURATE_PART_PHOTOS.brakes_pads);
-  if (catLower.includes('акумулятор')) return pick(ACCURATE_PART_PHOTOS.battery);
-  if (catLower.includes('ходова') || catLower.includes('підвіска')) return pick(ACCURATE_PART_PHOTOS.shock_absorber);
-  if (catLower.includes('двигун') || catLower.includes('гбц')) return pick(ACCURATE_PART_PHOTOS.valve_cover);
-  if (catLower.includes('охолоджен') || catLower.includes('опален')) return pick(ACCURATE_PART_PHOTOS.radiator_hose);
-  if (catLower.includes('трансмісія') || catLower.includes('кпп')) return pick(ACCURATE_PART_PHOTOS.drive_shaft);
-  if (catLower.includes('оптика') || catLower.includes('фари')) return pick(ACCURATE_PART_PHOTOS.optics_headlight);
-  if (catLower.includes('олив') || catLower.includes('хімія')) return pick(ACCURATE_PART_PHOTOS.car_chemicals);
-  if (catLower.includes('інструмент')) return pick(ACCURATE_PART_PHOTOS.tools);
-  if (catLower.includes('кріплення') || catLower.includes('метиз')) return pick(ACCURATE_PART_PHOTOS.fasteners_hardware);
-  if (type === 'plumbing' || catLower.includes('сантех')) return pick(ACCURATE_PART_PHOTOS.plumbing_pipes);
+  if (catLower.includes('гальм')) return ACCURATE_PART_PHOTOS.brakes_pads;
+  if (catLower.includes('акумулятор')) return ACCURATE_PART_PHOTOS.battery;
+  if (catLower.includes('ходова') || catLower.includes('підвіска')) return ACCURATE_PART_PHOTOS.shock_absorber;
+  if (catLower.includes('двигун') || catLower.includes('гбц')) return ACCURATE_PART_PHOTOS.engine_piston_parts;
+  if (catLower.includes('охолоджен') || catLower.includes('опален')) return ACCURATE_PART_PHOTOS.radiator_hose;
+  if (catLower.includes('трансмісія') || catLower.includes('кпп')) return ACCURATE_PART_PHOTOS.drive_shaft;
+  if (catLower.includes('оптика') || catLower.includes('фари')) return ACCURATE_PART_PHOTOS.optics_headlight;
+  if (catLower.includes('олив') || catLower.includes('хімія')) return ACCURATE_PART_PHOTOS.car_chemicals;
+  if (catLower.includes('інструмент')) return ACCURATE_PART_PHOTOS.tools;
+  if (catLower.includes('кріплення') || catLower.includes('метиз')) return ACCURATE_PART_PHOTOS.fasteners_hardware;
+  if (catLower.includes('сантех')) return ACCURATE_PART_PHOTOS.plumbing_pipes;
 
-  // Rotate cleanly across varied auto studio photos instead of clamping everything to 1 single tools image
-  const generalAutoPool = [
+  return [
     '/images/auto_bolts_clean.jpg',
     '/images/bushings_clean.jpg',
-    '/images/drive_belt_clean.jpg',
-    '/images/oil_filter_clean.jpg',
-    '/images/radiator_hose_clean.jpg',
-    '/images/auto_sensor_clean.jpg',
+    '/images/washers_clean.jpg',
+    '/images/engine_piston_kit_clean.jpg',
+    '/images/tools_wrench_clean.jpg',
   ];
-  return generalAutoPool[seed % generalAutoPool.length];
+}
+
+export function getCuratedFallback(
+  name: string = '',
+  type: string = 'auto',
+  category: string = '',
+  id: string | number = ''
+): string {
+  const candidates = getCandidateCuratedList(name, type, category);
+  if (!candidates || candidates.length === 0) return ACCURATE_PART_PHOTOS.tools[0];
+  const seed = hashString(String(id || '') + '::' + String(name || '') + '::' + String(category || ''));
+  return candidates[seed % candidates.length];
+}
+
+/**
+ * Picks a curated photo from matching category assets while balancing usage counts
+ * across the catalog so batch auto-fixes distribute evenly instead of creating duplicate clones.
+ */
+export function pickLeastUsedCuratedFallback(
+  name: string = '',
+  type: string = 'auto',
+  category: string = '',
+  id: string | number = '',
+  usedFrequencyMap?: Map<string, number>
+): string {
+  const candidates = getCandidateCuratedList(name, type, category);
+  if (!candidates || candidates.length === 0) return ACCURATE_PART_PHOTOS.tools[0];
+
+  const seed = hashString(String(id || '') + '::' + String(name || '') + '::' + String(category || ''));
+  if (!usedFrequencyMap || candidates.length === 1) {
+    return candidates[seed % candidates.length];
+  }
+
+  let bestUrl = candidates[seed % candidates.length];
+  let bestCount = usedFrequencyMap.get(bestUrl) ?? 0;
+
+  for (let offset = 0; offset < candidates.length; offset++) {
+    const idx = (seed + offset) % candidates.length;
+    const candidate = candidates[idx];
+    const count = usedFrequencyMap.get(candidate) ?? 0;
+    if (count < bestCount) {
+      bestCount = count;
+      bestUrl = candidate;
+    }
+  }
+
+  usedFrequencyMap.set(bestUrl, bestCount + 1);
+  return bestUrl;
 }
 
 /**
@@ -1151,6 +1509,21 @@ export function isSpecsPhotoApproved(specs: any): boolean {
   }
   if (typeof specs === 'string') {
     return specs.includes('"photoApproved":true') || specs.includes('"photoApproved": true');
+  }
+  return false;
+}
+
+/**
+ * Safely checks if the admin explicitly pinned/uploaded this photo manually
+ * (as opposed to batch auto-assigned studio defaults).
+ */
+export function isSpecsPhotoManual(specs: any): boolean {
+  if (!specs) return false;
+  if (typeof specs === 'object') {
+    return Boolean(specs.photoManual);
+  }
+  if (typeof specs === 'string') {
+    return specs.includes('"photoManual":true') || specs.includes('"photoManual": true');
   }
   return false;
 }
@@ -1170,7 +1543,7 @@ export function getSanitizedProductImage(product: {
   specs?: any;
 }): string {
   const current = (product.image || product.image_url || '').trim();
-  const firstUrl = current.split(/,(?=\s*(?:https?:|data:))/i)[0]?.trim() || '';
+  const firstUrl = current.split(/,(?=\s*(?:https?:|data:|\/))/i)[0]?.trim() || '';
 
   // Always sanitize watermarked, off-topic, or defective photos, even if previously marked in specs
   if (firstUrl && isWatermarkedOrBadPhoto(firstUrl, product.name || '')) {
@@ -1181,11 +1554,23 @@ export function getSanitizedProductImage(product: {
     return getCuratedFallback(product.name || '', product.type || 'auto', product.category || '', product.id || '');
   }
 
+  // Auto-upgrade outdated generic local studio photos when a more accurate subcategory photo now exists
+  if (firstUrl.startsWith('/images/') && !isSpecsPhotoManual(product.specs)) {
+    const expectedCandidates = getCandidateCuratedList(
+      product.name || '',
+      product.type || 'auto',
+      product.category || ''
+    );
+    if (expectedCandidates.length > 0 && !expectedCandidates.includes(firstUrl)) {
+      return getCuratedFallback(product.name || '', product.type || 'auto', product.category || '', product.id || '');
+    }
+  }
+
   return firstUrl;
 }
 
 /**
- * Returns a list of clean photos for the gallery on product page.
+ * Returns a list of clean, deduplicated photos for the gallery on product page.
  */
 export function getSanitizedProductGallery(product: {
   id?: string | number;
@@ -1194,11 +1579,35 @@ export function getSanitizedProductGallery(product: {
   type?: string;
   image?: string;
   image_url?: string;
+  specs?: any;
 }): string[] {
   const current = (product.image || product.image_url || '').trim();
-  const rawList = current ? current.split(/,(?=\s*(?:https?:|data:))/i).map(s => s.trim()).filter(Boolean) : [];
-  
-  const validList = rawList.filter(u => !isWatermarkedOrBadPhoto(u, product.name || ''));
+  const rawList = current
+    ? current.split(/,(?=\s*(?:https?:|data:|\/))/i).map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  const isManual = isSpecsPhotoManual(product.specs);
+  const expectedCandidates = !isManual
+    ? getCandidateCuratedList(product.name || '', product.type || 'auto', product.category || '')
+    : [];
+
+  const seen = new Set<string>();
+  const validList: string[] = [];
+  for (const url of rawList) {
+    if (isWatermarkedOrBadPhoto(url, product.name || '')) continue;
+    if (
+      !isManual &&
+      url.startsWith('/images/') &&
+      expectedCandidates.length > 0 &&
+      !expectedCandidates.includes(url)
+    ) {
+      continue;
+    }
+    if (!seen.has(url)) {
+      seen.add(url);
+      validList.push(url);
+    }
+  }
 
   if (validList.length > 0) {
     return validList;

@@ -8,6 +8,7 @@ import {
 import { supabase } from '../lib/supabaseClient';
 import { getTelegramUser, isRunningInTelegram } from '../lib/telegram';
 import { TelegramUser } from '../types/telegram';
+import { ADMIN_EMAILS as SHARED_ADMIN_EMAILS } from '../config/adminConfig';
 
 export interface AppUser {
   uid: string;
@@ -35,7 +36,7 @@ interface StoredUserAccount {
 
 const CURRENT_USER_STORAGE_KEY = 'autoplumb_current_user';
 const USERS_REGISTRY_STORAGE_KEY = 'autoplumb_registered_accounts';
-export const ADMIN_EMAILS = ['vajopyrto@gmail.com', 'admin@autoplumb.com.ua'];
+export const ADMIN_EMAILS = SHARED_ADMIN_EMAILS;
 
 // Simple reversible hash for client-side local account persistence
 function simpleHash(str: string): string {
@@ -95,13 +96,23 @@ function saveStoredAccounts(accounts: StoredUserAccount[]): void {
 
 export const authService = {
   getCurrentUser(): AppUser | null {
-    // 1. Check active session
+    // 1. Check active session (never trust stored local role === 'admin' without verified Firebase user)
     try {
       const raw = safeGetItem(CURRENT_USER_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.uid && parsed.email && parsed.authProvider !== 'demo') {
-          return parsed as AppUser;
+          const fb = auth.currentUser;
+          const isVerifiedAdmin = Boolean(
+            fb &&
+            fb.uid === parsed.uid &&
+            fb.emailVerified &&
+            ADMIN_EMAILS.includes((fb.email || '').toLowerCase())
+          );
+          return {
+            ...(parsed as AppUser),
+            role: isVerifiedAdmin ? 'admin' : 'customer',
+          };
         }
         safeRemoveItem(CURRENT_USER_STORAGE_KEY);
       }
@@ -110,7 +121,9 @@ export const authService = {
     // 2. Check Firebase Auth current user if available
     if (auth.currentUser) {
       const fb = auth.currentUser;
-      const isAdmin = ADMIN_EMAILS.includes(fb.email?.toLowerCase() || '');
+      const isAdmin = Boolean(
+        fb.emailVerified && ADMIN_EMAILS.includes(fb.email?.toLowerCase() || '')
+      );
       return {
         uid: fb.uid,
         email: fb.email,
@@ -150,20 +163,21 @@ export const authService = {
     }
 
     const displayName = fullName?.trim() || cleanEmail.split('@')[0];
-    const isAdmin = ADMIN_EMAILS.includes(cleanEmail);
-    const role: 'admin' | 'customer' = isAdmin ? 'admin' : 'customer';
 
     // 1. Try Firebase Auth (if project has enabled providers)
     try {
       const res = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPassword);
       if (res && res.user) {
+        const isVerifiedAdmin = Boolean(
+          res.user.emailVerified && ADMIN_EMAILS.includes(cleanEmail)
+        );
         const appUser: AppUser = {
           uid: res.user.uid,
           email: res.user.email,
           displayName: displayName,
           photoURL: res.user.photoURL,
           emailVerified: res.user.emailVerified,
-          role
+          role: isVerifiedAdmin ? 'admin' : 'customer'
         };
 
         // Sync profile into DB
@@ -176,7 +190,7 @@ export const authService = {
       // Fall through to resilient local account registration
     }
 
-    // 2. Resilient account storage
+    // 2. Resilient account storage (strictly customer role, never admin)
     const accounts = getStoredAccounts();
     const existing = accounts.find(a => a.email.toLowerCase() === cleanEmail);
     if (existing) {
@@ -189,7 +203,7 @@ export const authService = {
       email: cleanEmail,
       passwordHash: simpleHash(cleanPassword),
       displayName,
-      role,
+      role: 'customer',
       createdAt: new Date().toISOString()
     };
 
@@ -201,8 +215,8 @@ export const authService = {
       email: cleanEmail,
       displayName,
       photoURL: null,
-      emailVerified: true,
-      role
+      emailVerified: false,
+      role: 'customer'
     };
 
     // Save profile to Supabase / local DB
@@ -222,19 +236,20 @@ export const authService = {
       throw new Error('Введіть пароль.');
     }
 
-    const isAdmin = ADMIN_EMAILS.includes(cleanEmail);
-
     // 1. Try Firebase Auth
     try {
       const res = await signInWithEmailAndPassword(auth, cleanEmail, cleanPassword);
       if (res && res.user) {
+        const isVerifiedAdmin = Boolean(
+          res.user.emailVerified && ADMIN_EMAILS.includes(cleanEmail)
+        );
         const appUser: AppUser = {
           uid: res.user.uid,
           email: res.user.email,
           displayName: res.user.displayName || cleanEmail.split('@')[0],
           photoURL: res.user.photoURL,
           emailVerified: res.user.emailVerified,
-          role: isAdmin ? 'admin' : 'customer'
+          role: isVerifiedAdmin ? 'admin' : 'customer'
         };
         await this.syncProfile(appUser);
         this.setCurrentUser(appUser);
@@ -244,7 +259,7 @@ export const authService = {
       console.warn('Firebase login notice, activating local resilient login:', fbErr?.code || fbErr?.message);
     }
 
-    // 2. Resilient local accounts check
+    // 2. Resilient local accounts check (strictly customer role, never admin)
     const accounts = getStoredAccounts();
     const found = accounts.find(a => a.email.toLowerCase() === cleanEmail);
 
@@ -252,7 +267,6 @@ export const authService = {
       // Check password hash
       const expectedHash = simpleHash(cleanPassword);
       if (found.passwordHash && found.passwordHash !== expectedHash) {
-        // If master admin with wrong password, let them know
         throw new Error('Невірний пароль. Будь ласка, перевірте правильність написання паролю.');
       }
 
@@ -262,7 +276,8 @@ export const authService = {
         displayName: found.displayName,
         photoURL: found.photoURL || null,
         phoneNumber: found.phoneNumber || null,
-        role: found.role
+        emailVerified: false,
+        role: 'customer'
       };
       await this.syncProfile(appUser);
       this.setCurrentUser(appUser);
@@ -278,8 +293,8 @@ export const authService = {
     if (!res || !res.user) {
       throw new Error('Не вдалося отримати дані Google-акаунту.');
     }
-    const cleanEmail = res.user.email || '';
-    const isAdmin = ADMIN_EMAILS.includes(cleanEmail.toLowerCase());
+    const cleanEmail = (res.user.email || '').toLowerCase();
+    const isAdmin = Boolean(res.user.emailVerified && ADMIN_EMAILS.includes(cleanEmail));
     const appUser: AppUser = {
       uid: res.user.uid,
       email: res.user.email,

@@ -6,6 +6,7 @@ import Markdown from 'react-markdown';
 import { BlogPost } from './BlogPage';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
 import { triggerHaptic } from '../lib/telegram';
+import { updatePageMeta } from '../lib/seo';
 
 export const ArticlePage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -45,6 +46,12 @@ export const ArticlePage: React.FC = () => {
 
         if (postData) {
           setPost(postData);
+          updatePageMeta({
+            title: `${postData.title} — Блог Autoplamb`,
+            description: (postData.excerpt || postData.title).slice(0, 160),
+            ogType: 'article',
+            ogImage: postData.image,
+          });
 
           const { data: related } = await supabase
             .from('blog')
@@ -121,8 +128,14 @@ export const ArticlePage: React.FC = () => {
           <img
             src={post.image}
             alt={post.title}
+            decoding="async"
             className="w-full h-full object-cover"
             referrerPolicy="no-referrer"
+            onError={(e) => {
+              if (!e.currentTarget.src.endsWith('/images/tools_wrench_clean.jpg')) {
+                e.currentTarget.src = '/images/tools_wrench_clean.jpg';
+              }
+            }}
           />
         ) : (
           <div className="w-full h-full flex items-center justify-center text-white/15">
@@ -225,8 +238,15 @@ export const ArticlePage: React.FC = () => {
                       <img
                         src={p.image}
                         alt={p.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                         referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          if (!e.currentTarget.src.endsWith('/images/tools_wrench_clean.jpg')) {
+                            e.currentTarget.src = '/images/tools_wrench_clean.jpg';
+                          }
+                        }}
                       />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center text-white/25">

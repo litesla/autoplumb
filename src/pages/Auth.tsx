@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { triggerHaptic } from '../lib/telegram';
+import { BrandLogo } from '../components/BrandLogo';
 
 const TelegramIcon = ({ className = "w-5 h-5" }: { className?: string }) => (
   <svg className={className} viewBox="0 0 24 24" fill="currentColor">
@@ -81,14 +82,14 @@ export const Auth: React.FC = () => {
         triggerHaptic('success');
         setSuccess('Успішний вхід! Перенаправляємо...');
         setTimeout(() => {
-          handleRedirectAfterAuth(loggedUser.role === 'admin' || loggedUser.email?.toLowerCase().includes('vajopyrto'));
+          handleRedirectAfterAuth(loggedUser.role === 'admin' && Boolean(loggedUser.emailVerified));
         }, 600);
       } else {
         const registeredUser = await registerWithEmail(email, password, fullName);
         triggerHaptic('success');
-        setSuccess('Обліковий запис успішно створено! Вітаємо в AutoPlumb.');
+        setSuccess('Обліковий запис успішно створено! Вітаємо в Autoplamb.');
         setTimeout(() => {
-          handleRedirectAfterAuth(registeredUser.role === 'admin' || registeredUser.email?.toLowerCase().includes('vajopyrto'));
+          handleRedirectAfterAuth(registeredUser.role === 'admin' && Boolean(registeredUser.emailVerified));
         }, 700);
       }
     } catch (err: any) {
@@ -126,7 +127,16 @@ export const Auth: React.FC = () => {
     } catch (err: any) {
       triggerHaptic('error');
       console.error('Google sign in error:', err);
-      setError(err?.message || 'Не вдалося виконати вхід через Google.');
+      const rawMsg = String(err?.message || '');
+      const rawCode = String(err?.code || '');
+      if (rawCode.includes('unauthorized-domain') || rawMsg.includes('unauthorized-domain')) {
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+        setError(
+          `Домен "${currentHost}" ще не додано в Firebase Console → Authentication → Settings → Authorized domains. Додайте саме цей домен (без https://) і спробуйте ще раз.`
+        );
+      } else {
+        setError(rawMsg || 'Не вдалося виконати вхід через Google.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -258,15 +268,15 @@ export const Auth: React.FC = () => {
         className="max-w-md w-full bg-white dark:bg-[#181b22] rounded-2xl p-5 sm:p-8 border border-slate-200/80 dark:border-zinc-800"
       >
         <div className="text-center mb-5">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 mb-2.5">
-            <UserCheck size={24} />
+          <div className="inline-flex items-center justify-center mb-3">
+            <BrandLogo variant="icon" imgClassName="h-11 w-11" />
           </div>
           <h1 className="text-2xl sm:text-3xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight mb-1.5">
             {isLogin ? 'Вхід в кабінет' : 'Реєстрація'}
           </h1>
           <p className="text-sm text-gray-500 dark:text-gray-400">
             {isTelegramWebApp 
-              ? 'Ви відкрили AutoPlumb через Telegram. Увійдіть в 1 клік!' 
+              ? 'Ви відкрили Autoplamb через Telegram. Увійдіть в 1 клік!' 
               : isLogin 
                 ? 'Увійдіть, щоб відстежувати замовлення та керувати профілем' 
                 : 'Зареєструйтеся, щоб отримати персональні знижки та історію замовлень'}

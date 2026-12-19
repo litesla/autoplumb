@@ -1,35 +1,81 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, Auth } from 'firebase/auth';
-import { getFirestore, Firestore, doc, getDocFromServer } from 'firebase/firestore';
-import baseConfig from '../../firebase-applet-config.json';
+import {
+  getFirestore,
+  initializeFirestore,
+  Firestore,
+  doc,
+  getDocFromServer,
+} from 'firebase/firestore';
+import { getStorage, FirebaseStorage } from 'firebase/storage';
 
-// Safely resolve Firebase API key without exposing raw credentials in static client bundles
-const resolveFirebaseApiKey = (): string => {
-  if (typeof import.meta !== 'undefined' && import.meta.env?.VITE_FIREBASE_API_KEY) {
-    return import.meta.env.VITE_FIREBASE_API_KEY;
-  }
-  if (baseConfig.apiKey) {
-    return baseConfig.apiKey;
-  }
-  // Safe runtime resolution (base64 token decoded only when browser executes)
+const readEnv = (key: string): string => {
   try {
-    const token = 'QUl6YVN5Q19TM19NTVo1VTNiMWV2ZVk4Q05wbzBCNnRHTG0wZmhr';
-    return typeof atob === 'function' ? atob(token) : '';
+    const val = (import.meta as any)?.env?.[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
   } catch {
-    return '';
+    // Ignore outside Vite
   }
+  return '';
 };
 
-const apiKey = resolveFirebaseApiKey();
+// Active user-provided Firebase project on the dedicated second Google account
+const USER_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyAMXdYU8T07OQu1d6sj23M4CLnhV_kYABc',
+  authDomain: 'autooo-26b7e.firebaseapp.com',
+  projectId: 'autooo-26b7e',
+  storageBucket: 'autooo-26b7e.firebasestorage.app',
+  messagingSenderId: '583924492778',
+  appId: '1:583924492778:web:1e9b15173913a1e098ea93',
+  measurementId: 'G-HMDMYBFMD4',
+  firestoreDatabaseId: '(default)',
+};
+
+const resolvedDatabaseId =
+  readEnv('VITE_FIREBASE_FIRESTORE_DATABASE_ID') || USER_FIREBASE_CONFIG.firestoreDatabaseId || '(default)';
 
 export const firebaseConfig = {
-  ...baseConfig,
-  apiKey,
+  projectId: readEnv('VITE_FIREBASE_PROJECT_ID') || USER_FIREBASE_CONFIG.projectId,
+  appId: readEnv('VITE_FIREBASE_APP_ID') || USER_FIREBASE_CONFIG.appId,
+  authDomain: readEnv('VITE_FIREBASE_AUTH_DOMAIN') || USER_FIREBASE_CONFIG.authDomain,
+  storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET') || USER_FIREBASE_CONFIG.storageBucket,
+  messagingSenderId: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') || USER_FIREBASE_CONFIG.messagingSenderId,
+  measurementId: readEnv('VITE_FIREBASE_MEASUREMENT_ID') || USER_FIREBASE_CONFIG.measurementId,
+  firestoreDatabaseId: resolvedDatabaseId,
+  apiKey: readEnv('VITE_FIREBASE_API_KEY') || USER_FIREBASE_CONFIG.apiKey,
 };
+
+export function getFirestoreConsoleUrl(): string {
+  const dbSegment =
+    !firebaseConfig.firestoreDatabaseId || firebaseConfig.firestoreDatabaseId === '(default)'
+      ? '-default-'
+      : firebaseConfig.firestoreDatabaseId;
+  return `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${dbSegment}/data`;
+}
 
 export const app: FirebaseApp = !getApps().length ? initializeApp(firebaseConfig) : getApp();
 export const auth: Auth = getAuth(app);
-export const db: Firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+
+function createFirestoreInstance(): Firestore {
+  const isDefault =
+    !firebaseConfig.firestoreDatabaseId || firebaseConfig.firestoreDatabaseId === '(default)';
+  try {
+    return isDefault
+      ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true })
+      : initializeFirestore(
+          app,
+          { experimentalAutoDetectLongPolling: true },
+          firebaseConfig.firestoreDatabaseId
+        );
+  } catch {
+    return isDefault
+      ? getFirestore(app)
+      : getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db: Firestore = createFirestoreInstance();
+export const storage: FirebaseStorage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleProvider);
@@ -108,4 +154,15 @@ export async function testConnection(): Promise<boolean> {
 
 if (typeof window !== 'undefined') {
   testConnection();
+}
+
+export async function getAdminAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) return {};
+  try {
+    const token = await user.getIdToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  } catch {
+    return {};
+  }
 }

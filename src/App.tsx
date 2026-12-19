@@ -6,6 +6,7 @@ import { AuthProvider } from './context/AuthContext';
 import { WishlistProvider } from './context/WishlistContext';
 import { CompareProvider } from './context/CompareContext';
 import { Header } from './components/Header';
+import { BrandLogo } from './components/BrandLogo';
 import { CustomerChatWidget } from './components/CustomerChatWidget';
 import { CartDrawer } from './components/CartDrawer';
 import { HomePage } from './pages/HomePage';
@@ -20,7 +21,9 @@ import { ProfilePage } from './pages/ProfilePage';
 import { BlogPage } from './pages/BlogPage';
 import { ArticlePage } from './pages/ArticlePage';
 import ProductPage from './pages/ProductPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { WelcomeModal } from './components/WelcomeModal';
+import { updatePageMeta } from './lib/seo';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ArrowUp, Package, Settings as SettingsIcon } from 'lucide-react';
@@ -28,6 +31,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { BottomNav } from './components/BottomNav';
 import { MaintenanceBanner } from './components/MaintenanceBanner';
 import { supabase } from './lib/supabaseClient';
+import { getFirestoreConsoleUrl } from './lib/firebase';
 import { useAuth } from './context/AuthContext';
 import { useTelegram } from './hooks/useTelegram';
 
@@ -53,6 +57,23 @@ const AppContent = () => {
 
   React.useEffect(() => {
     window.scrollTo(0, 0);
+    if (
+      location.pathname.startsWith('/admin') ||
+      location.pathname.startsWith('/checkout') ||
+      location.pathname.startsWith('/profile') ||
+      location.pathname.startsWith('/auth')
+    ) {
+      updatePageMeta({
+        title: location.pathname.startsWith('/admin')
+          ? 'Адмін-панель — Autoplamb'
+          : location.pathname.startsWith('/checkout')
+            ? 'Оформлення замовлення — Autoplamb'
+            : location.pathname.startsWith('/profile')
+              ? 'Особистий кабінет — Autoplamb'
+              : 'Вхід та реєстрація — Autoplamb',
+        noindex: true,
+      });
+    }
   }, [location.pathname]);
 
   React.useEffect(() => {
@@ -163,7 +184,7 @@ const AppContent = () => {
               </span>
               {isAdmin && (
                 <a
-                  href="https://console.firebase.google.com/project/gen-lang-client-0044196245/firestore/databases/ai-studio-a1397c94-22c3-43d3-a78f-5805b37e46e3/data?openUpgradeDialog=true"
+                  href={getFirestoreConsoleUrl()}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="underline font-bold hover:text-amber-100"
@@ -206,6 +227,7 @@ const AppContent = () => {
           <Route path="/blog" element={<BlogPage />} />
           <Route path="/blog/:id" element={<ArticlePage />} />
           <Route path="/product/:id" element={<ProductPage />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
 
         <CartDrawer 
@@ -248,8 +270,8 @@ const AppContent = () => {
                 
                 {/* Column 1: Store info & Direct Contacts */}
                 <div className="col-span-2 lg:col-span-1 space-y-3">
-                  <Link to="/" className="inline-block">
-                    <span className="text-xl font-display font-extrabold text-white tracking-tight">AutoPlumb</span>
+                  <Link to="/" className="inline-flex items-center" aria-label="Autoplamb">
+                    <BrandLogo variant="full" surface="dark" imgClassName="h-6 sm:h-[26px] w-auto" />
                   </Link>
                   <p className="text-xs text-zinc-400 leading-relaxed max-w-sm">
                     Інтернет-магазин автозапчастин, комплектуючих МТЗ/ЮМЗ та сантехніки з доставкою по Україні.
@@ -335,7 +357,7 @@ const AppContent = () => {
               {/* Bottom bar */}
               <div className="pt-6 flex flex-col sm:flex-row justify-between items-center gap-3 text-xs text-zinc-500">
                 <div>
-                  © 2026 AutoPlumb. Всі права захищено.
+                  © 2026 Autoplamb. Всі права захищено.
                 </div>
                 <div className="flex items-center gap-5">
                   <Link to="/legal/privacy" className="hover:text-zinc-300 transition-colors">Конфіденційність</Link>

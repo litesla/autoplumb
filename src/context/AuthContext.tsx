@@ -35,11 +35,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsTelegramWebApp(inTg);
     setTelegramUser(tgUser);
 
-    // 2. Initial sync from authService
+    // 2. Initial sync from authService (do not clear loading until Firebase Auth resolves initial state)
     const initial = authService.getCurrentUser();
     if (initial) {
       setUser(initial);
-      setLoading(false);
     } else if (inTg && tgUser) {
       // Auto-authenticate Telegram Mini App user seamlessly
       authService.loginWithTelegram(tgUser)
@@ -48,18 +47,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         })
         .catch(err => {
           console.warn('Auto Telegram login note:', err);
-        })
-        .finally(() => {
-          setLoading(false);
         });
-    } else {
-      setLoading(false);
     }
 
     // 3. Listen for Firebase Auth changes if available
     const unsubscribeFb = onAuthStateChanged(auth, (currentUser) => {
       if (currentUser) {
-        const isAdmin = ADMIN_EMAILS.includes(currentUser.email?.toLowerCase() || '');
+        const isVerifiedAdmin = Boolean(
+          currentUser.emailVerified &&
+          ADMIN_EMAILS.includes(currentUser.email?.toLowerCase() || '')
+        );
         const mapped: AppUser = {
           uid: currentUser.uid,
           email: currentUser.email,
@@ -67,7 +64,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           photoURL: currentUser.photoURL,
           phoneNumber: currentUser.phoneNumber,
           emailVerified: currentUser.emailVerified,
-          role: isAdmin ? 'admin' : 'customer',
+          role: isVerifiedAdmin ? 'admin' : 'customer',
           authProvider: 'google'
         };
         setUser(mapped);
@@ -80,7 +77,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const handleAuthEvent = (e: any) => {
       const updated = e?.detail !== undefined ? e.detail : authService.getCurrentUser();
       setUser(updated);
-      setLoading(false);
     };
 
     window.addEventListener('autoplumb_auth_changed', handleAuthEvent);
@@ -93,10 +89,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
+  const fbUser = auth.currentUser;
   const isAdmin = Boolean(
-    user &&
+    fbUser &&
+      fbUser.emailVerified &&
+      ADMIN_EMAILS.includes((fbUser.email || '').toLowerCase()) &&
+      user &&
+      user.uid === fbUser.uid &&
       user.authProvider !== 'telegram' &&
-      (ADMIN_EMAILS.includes(user.email?.toLowerCase() || '') || user.role === 'admin')
+      user.role === 'admin'
   );
 
   const loginWithEmail = async (email: string, password: string): Promise<AppUser> => {

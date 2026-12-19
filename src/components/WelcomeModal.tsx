@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Sparkles, ShoppingBag, ShieldCheck, X } from 'lucide-react';
+import { ShoppingBag, ShieldCheck, X } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 
 export const WelcomeModal: React.FC = () => {
   const [isOpen, setIsOpen] = useState(false);
@@ -43,12 +44,12 @@ export const WelcomeModal: React.FC = () => {
             </button>
 
             <div className="text-center space-y-8">
-              <div className="w-20 h-20 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-[24px] flex items-center justify-center mx-auto">
-                <Sparkles size={40} />
+              <div className="w-20 h-20 bg-slate-50 dark:bg-zinc-800/80 border border-slate-200/70 dark:border-zinc-700/70 rounded-[24px] shadow-sm flex items-center justify-center mx-auto p-3">
+                <BrandLogo variant="icon" surface="auto" imgClassName="h-14 w-14" />
               </div>
 
               <div className="space-y-2">
-                <h2 className="text-3xl font-black text-gray-900 dark:text-white">Вітаємо в AutoPlumb!</h2>
+                <h2 className="text-3xl font-black text-gray-900 dark:text-white">Вітаємо в Autoplamb!</h2>
                 <p className="text-gray-500 dark:text-gray-400 leading-relaxed">
                   Ваш надійний партнер у світі автотоварів та сантехніки. Ми підготували для вас найкращі пропозиції.
                 </p>

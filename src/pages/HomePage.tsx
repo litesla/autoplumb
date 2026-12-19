@@ -8,8 +8,10 @@ import { useShop } from '../context/ShopContext';
 import { Product, getExpandedSearchTerms, getSearchKeywords } from '../lib/utils';
 import { SlidersHorizontal, Package, AlertTriangle, Settings } from 'lucide-react';
 import { supabase } from '../lib/supabaseClient';
+import { getFirestoreConsoleUrl } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { getSanitizedProductImage } from '../services/productImageService';
+import { updatePageMeta } from '../lib/seo';
 
 const ITEMS_PER_PAGE = 24;
 
@@ -27,6 +29,22 @@ export const HomePage: React.FC = () => {
   const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc' | 'newest'>('popular');
 
   const [topRecs, setTopRecs] = useState<Product[]>([]);
+
+  useEffect(() => {
+    const title =
+      mode === 'plumbing'
+        ? selectedCategory
+          ? `${selectedCategory} — Сантехніка Autoplamb`
+          : 'Сантехніка, змішувачі та опалення — Autoplamb'
+        : selectedCategory
+          ? `${selectedCategory} — Автозапчастини Autoplamb`
+          : 'Autoplamb — Автозапчастини МТЗ/ЮМЗ та Сантехніка';
+    const description =
+      mode === 'plumbing'
+        ? 'Надійна сантехніка, змішувачі, крани, насоси та радіатори опалення з доставкою Новою Поштою по Україні.'
+        : 'Інтернет-магазин автозапчастин для авто, тракторів МТЗ і ЮМЗ та сучасної сантехніки в Україні. Доставка Новою Поштою, оплата при отриманні, гарантія якості.';
+    updatePageMeta({ title, description, canonicalPath: '/' });
+  }, [mode, selectedCategory]);
 
   useEffect(() => {
     const loadDynamicRecs = async () => {
@@ -194,13 +212,21 @@ export const HomePage: React.FC = () => {
 
   useEffect(() => {
     const fetchBrands = async () => {
-      const cacheKey = `autoplumb_brands_${mode}`;
+      const cleanBrand = (b?: string | null) => {
+        const t = (b || '').trim();
+        if (!t || t.length < 2) return '';
+        if (/^[-—–._/\\]+$/.test(t)) return '';
+        if (/^(?:немає|без бренду|null|undefined)$/i.test(t)) return '';
+        return t;
+      };
+
+      const cacheKey = `autoplumb_brands_v2_${mode}`;
       try {
         const cached = localStorage.getItem(cacheKey);
         if (cached) {
           const parsed = JSON.parse(cached);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            setAvailableBrands(parsed);
+            setAvailableBrands(parsed.map(cleanBrand).filter(Boolean));
             return;
           }
         }
@@ -213,15 +239,23 @@ export const HomePage: React.FC = () => {
         .not('brand', 'is', null)
         .limit(150);
       if (data) {
-        const brands = Array.from(new Set(data.map(d => d.brand))).filter(Boolean) as string[];
+        const brands = Array.from(new Set(data.map(d => cleanBrand(d.brand)))).filter(Boolean) as string[];
         setAvailableBrands(brands);
         try {
           if (brands.length > 0) localStorage.setItem(cacheKey, JSON.stringify(brands));
+          else localStorage.removeItem(cacheKey);
         } catch {}
       }
     };
+    if (totalCount === 0 && !loading) {
+      setAvailableBrands([]);
+      try {
+        localStorage.removeItem(`autoplumb_brands_v2_${mode}`);
+      } catch {}
+      return;
+    }
     fetchBrands();
-  }, [mode]);
+  }, [mode, totalCount, loading]);
 
   useEffect(() => {
     const handleOpenFilters = () => setIsFilterOpen(true);
@@ -329,7 +363,7 @@ export const HomePage: React.FC = () => {
                       </button>
                       {isAdmin && (
                         <a
-                          href="https://console.firebase.google.com/project/gen-lang-client-0044196245/firestore/databases/ai-studio-a1397c94-22c3-43d3-a78f-5805b37e46e3/data?openUpgradeDialog=true"
+                          href={getFirestoreConsoleUrl()}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="min-h-[42px] inline-flex items-center justify-center bg-amber-500 hover:bg-amber-600 text-white px-5 py-2 rounded-xl font-semibold text-sm transition-colors"
@@ -386,26 +420,32 @@ export const HomePage: React.FC = () => {
                   <div className="text-center py-14 px-4 bg-white dark:bg-[#181b22] rounded-2xl">
                     <Package size={36} className="mx-auto text-slate-300 dark:text-zinc-600 mb-3" strokeWidth={1.5} />
                     <h3 className="text-base font-display font-bold text-slate-900 dark:text-white mb-1">
-                      Товарів не знайдено
+                      {!searchQuery && activeFiltersCount === 0
+                        ? 'Каталог оновлюється'
+                        : 'Товарів не знайдено'}
                     </h3>
                     <p className="text-xs text-slate-500 dark:text-zinc-400 mb-5">
-                      Спробуйте змінити запит або скинути фільтри
+                      {!searchQuery && activeFiltersCount === 0
+                        ? 'Скоро тут зʼявляться нові позиції після оновлення прайсу'
+                        : 'Спробуйте змінити запит або скинути фільтри'}
                     </p>
                     <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => (window.location.href = '/')}
-                        className="min-h-[42px] px-5 py-2 bg-slate-900 dark:bg-blue-600 text-white font-semibold text-xs rounded-xl cursor-pointer"
-                      >
-                        Скинути фільтри
-                      </button>
+                      {(searchQuery || activeFiltersCount > 0) && (
+                        <button
+                          type="button"
+                          onClick={() => (window.location.href = '/')}
+                          className="min-h-[42px] px-5 py-2 bg-slate-900 dark:bg-blue-600 text-white font-semibold text-xs rounded-xl cursor-pointer"
+                        >
+                          Скинути фільтри
+                        </button>
+                      )}
                       {isAdmin && (
                         <Link
-                          to="/admin?tab=diagnostics"
-                          className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 bg-slate-100 dark:bg-[#222631] text-slate-900 dark:text-white font-semibold text-xs rounded-xl"
+                          to="/admin"
+                          className="min-h-[42px] inline-flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-xl transition-colors"
                         >
                           <Settings size={15} />
-                          <span>Діагностика</span>
+                          <span>Імпортувати товари в адмінці</span>
                         </Link>
                       )}
                     </div>

@@ -49,7 +49,7 @@ export const TelegramMiniAppModal: React.FC<TelegramMiniAppModalProps> = ({ isOp
 
   const handleShareToTelegram = () => {
     haptic('light');
-    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(currentUrl)}&text=${encodeURIComponent('🛍️ AutoPlumb — інтернет-магазин автозапчастин та сантехніки прямо в Telegram!')}`;
+    const shareUrl = `https://t.me/share/url?url=${encodeURIComponent(currentUrl)}&text=${encodeURIComponent('🛍️ Autoplamb — інтернет-магазин автозапчастин та сантехніки прямо в Telegram!')}`;
     openTelegramLink(shareUrl);
   };
 
@@ -215,7 +215,7 @@ export const TelegramMiniAppModal: React.FC<TelegramMiniAppModalProps> = ({ isOp
                 Надішліть команду <code className="bg-slate-200 dark:bg-zinc-700 px-1.5 py-0.5 rounded font-mono text-blue-600 dark:text-blue-400">/newapp</code> (або створіть бота через <code className="bg-slate-200 dark:bg-zinc-700 px-1.5 py-0.5 rounded font-mono">/newbot</code>)
               </li>
               <li>
-                Оберіть вашого бота, введіть заголовок (<span className="text-slate-800 dark:text-slate-200 font-medium">AutoPlumb</span>) та опис
+                Оберіть вашого бота, введіть заголовок (<span className="text-slate-800 dark:text-slate-200 font-medium">Autoplamb</span>) та опис
               </li>
               <li>
                 Коли BotFather запитає Web App URL — вставте <span className="font-bold text-blue-600 dark:text-blue-400">скопійовану адресу</span>

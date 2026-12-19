@@ -3,6 +3,7 @@ import { db } from '../lib/firebase';
 import { collection, doc, setDoc, addDoc, onSnapshot, query, orderBy, serverTimestamp } from 'firebase/firestore';
 import { MessageSquare, X, Send, MessageCircle } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { BrandLogo } from './BrandLogo';
 import { useLocation } from 'react-router-dom';
 
 interface ChatMessage {
@@ -58,7 +59,11 @@ export const CustomerChatWidget: React.FC = () => {
     let storedPhone = localStorage.getItem('support_chat_phone') || '';
 
     if (!storedChatId) {
-      storedChatId = 'chat_' + Math.random().toString(36).substring(2, 11);
+      const randId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+          : Math.random().toString(36).substring(2, 12) + Date.now().toString(36);
+      storedChatId = 'chat_' + randId;
       localStorage.setItem('support_chat_id', storedChatId);
     }
 
@@ -248,9 +253,9 @@ export const CustomerChatWidget: React.FC = () => {
               {/* Header */}
               <div className="bg-slate-900 dark:bg-[#1f232c] px-4 py-3.5 text-white flex items-center justify-between border-b border-zinc-800">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-2 h-2 bg-emerald-400 rounded-full" />
+                  <BrandLogo variant="icon" surface="dark" imgClassName="h-8 w-8" />
                   <div>
-                    <h4 className="font-display font-bold text-sm tracking-tight">AutoPlumb Підтримка</h4>
+                    <h4 className="font-display font-bold text-sm tracking-tight">Autoplamb Підтримка</h4>
                     <p className="text-[11px] text-zinc-400">Менеджери на зв'язку</p>
                   </div>
                 </div>

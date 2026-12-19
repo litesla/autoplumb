@@ -21,14 +21,26 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const [hasFailed, setHasFailed] = useState(false);
   const [isAdded, setIsAdded] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  const imgRef = React.useRef<HTMLImageElement>(null);
+  const prevImgRef = React.useRef(initialImage);
 
   const wishlisted = isInWishlist(product.id);
 
   React.useEffect(() => {
-    setCurrentImg(getSanitizedProductImage(product));
-    setHasFailed(false);
-    setImgLoaded(false);
+    const nextImg = getSanitizedProductImage(product);
+    if (nextImg !== prevImgRef.current) {
+      prevImgRef.current = nextImg;
+      setCurrentImg(nextImg);
+      setHasFailed(false);
+      setImgLoaded(false);
+    }
   }, [product.id, product.image, product.image_url]);
+
+  React.useEffect(() => {
+    if (imgRef.current?.complete && imgRef.current.naturalWidth > 0) {
+      setImgLoaded(true);
+    }
+  }, [currentImg]);
 
   const handleCardClick = (e: React.MouseEvent) => {
     if (!(e.target as HTMLElement).closest('button')) {
@@ -85,12 +97,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       <div className="aspect-square bg-[#f7f8fa] dark:bg-[#1f232c] rounded-xl relative overflow-hidden flex items-center justify-center p-2.5 sm:p-3 mb-2.5">
         {currentImg ? (
           <img
+            ref={imgRef}
             src={currentImg}
             alt={product.name}
             className={`w-full h-full object-contain transition-all duration-300 md:group-hover:scale-105 ${
               imgLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
             }`}
             loading="lazy"
+            decoding="async"
             referrerPolicy="no-referrer"
             onLoad={() => setImgLoaded(true)}
             onError={handleImageError}
@@ -116,17 +130,23 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
       {/* Product Info */}
       <div className="flex flex-col flex-1 justify-between gap-2">
         <div>
-          {(product.brand || product.category || product.article) && (
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500 mb-1 truncate">
-              <span className="truncate">{product.brand || product.category}</span>
-              {product.article && (
-                <>
-                  <span aria-hidden="true" className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline font-mono text-[10px] truncate">{product.article}</span>
-                </>
-              )}
-            </div>
-          )}
+          {(() => {
+            const cleanBrand = (product.brand || '').trim();
+            const validBrand = cleanBrand && !/^[-—–._/\\]+$/.test(cleanBrand) ? cleanBrand : '';
+            const primaryMeta = validBrand || (product.category || '').trim();
+            if (!primaryMeta && !product.article) return null;
+            return (
+              <div className="flex items-center gap-1.5 text-[11px] text-slate-400 dark:text-zinc-500 mb-1 truncate">
+                {primaryMeta && <span className="truncate">{primaryMeta}</span>}
+                {product.article && (
+                  <>
+                    {primaryMeta && <span aria-hidden="true" className="hidden sm:inline">·</span>}
+                    <span className="hidden sm:inline font-mono text-[10px] truncate">{product.article}</span>
+                  </>
+                )}
+              </div>
+            );
+          })()}
           <h3 className="text-xs sm:text-[13px] font-medium text-slate-800 dark:text-zinc-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 leading-[1.35] min-h-[2.2rem]">
             {product.name}
           </h3>

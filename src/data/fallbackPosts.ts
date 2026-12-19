@@ -36,7 +36,7 @@ export const fallbackBlogPosts: FallbackPost[] = [
 **Порада від експерта:** Завжди перевіряйте дату виготовлення. Акумулятор, який простояв на складі більше року, втрачає частину характеристик.`,
     author: 'Олександр Експерт',
     category: 'Поради',
-    image: 'https://images.unsplash.com/photo-1621905251189-08b45d6a269e?auto=format&fit=crop&q=80&w=800',
+    image: '/images/car_battery_clean.jpg',
     createdAt: '2024-03-15T12:00:00.000Z',
     readTime: '7 хв'
   },
@@ -57,7 +57,7 @@ export const fallbackBlogPosts: FallbackPost[] = [
 **Порада:** Використовуйте тільки якісні запчастини та звертайтеся до професіоналів для монтажу складних систем.`,
     author: 'Майстер Сергій',
     category: 'Сантехніка',
-    image: 'https://images.unsplash.com/photo-1581244277943-fe4a9c777189?auto=format&fit=crop&q=80&w=800',
+    image: '/images/plumbing_pipes_clean.jpg',
     createdAt: '2024-03-10T11:30:00.000Z',
     readTime: '5 хв'
   },
@@ -83,7 +83,7 @@ export const fallbackBlogPosts: FallbackPost[] = [
 Будьте уважні на дорогах!`,
     author: 'АвтоЕксперт',
     category: 'Сезонне',
-    image: 'https://images.unsplash.com/photo-1547483151-512140b077a9?auto=format&fit=crop&q=80&w=800',
+    image: '/images/car_tire_clean.jpg',
     createdAt: '2024-03-05T09:12:00.000Z',
     readTime: '10 хв'
   },
@@ -112,7 +112,7 @@ export const fallbackBlogPosts: FallbackPost[] = [
 **Успіху!** Дрібний ремонт під силу кожному.`,
     author: 'Майстер Олексій',
     category: 'DIY',
-    image: 'https://images.unsplash.com/photo-1542013936-6933-884638332954?auto=format&fit=crop&q=80&w=800',
+    image: '/images/plumbing_faucet_clean.jpg',
     createdAt: '2024-02-28T14:20:00.000Z',
     readTime: '6 хв'
   },
@@ -133,7 +133,7 @@ export const fallbackBlogPosts: FallbackPost[] = [
 **Рішення:** Якщо скрип з'явився нещодавно, перевірте товщину колодок. Якщо вони в нормі, спробуйте промити гальмівні диски спеціальним очищувачем.`,
     author: 'Механік Дмитро',
     category: 'Авто',
-    image: 'https://images.unsplash.com/photo-1486262715619-67b85e0b08d3?auto=format&fit=crop&q=80&w=800',
+    image: '/images/disc_brake_pads_clean.jpg',
     createdAt: '2024-01-20T16:00:00.000Z',
     readTime: '4 хв'
   },
@@ -158,7 +158,7 @@ export const fallbackBlogPosts: FallbackPost[] = [
 Класика. Довго тримають тепло, але повільно нагріваються. Сучасні дизайнерські моделі виглядають приголомшливо.`,
     author: 'Інженер Віталій',
     category: 'Опалення',
-    image: 'https://images.unsplash.com/photo-1585131236039-5d539d1184b7?auto=format&fit=crop&q=80&w=800',
+    image: '/images/heating_radiator_clean.jpg',
     createdAt: '2024-01-15T15:00:00.000Z',
     readTime: '8 хв'
   }

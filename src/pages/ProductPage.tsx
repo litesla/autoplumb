@@ -10,6 +10,7 @@ import { motion } from 'motion/react';
 import { ProductCard } from '../components/ProductCard';
 import { ProductReviews } from '../components/ProductReviews';
 import { triggerHaptic } from '../lib/telegram';
+import { updatePageMeta } from '../lib/seo';
 
 const ProductPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -24,6 +25,8 @@ const ProductPage: React.FC = () => {
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
 
   useEffect(() => {
+    setCurrentImage(0);
+    setLoading(true);
     const fetchProduct = async () => {
       if (!id) return;
       try {
@@ -36,6 +39,16 @@ const ProductPage: React.FC = () => {
         if (data) {
           const productData = { ...data, image: data.image_url || data.image } as Product;
           setProduct(productData);
+          const cleanDesc = (productData.description || '').replace(/\s+/g, ' ').trim();
+          const metaDesc = cleanDesc
+            ? `${productData.name} — ${productData.price} ₴. ${cleanDesc.slice(0, 115)}`
+            : `Купити ${productData.name} за ціною ${productData.price} ₴ в магазині Autoplamb. Доставка Новою Поштою по Україні, оплата при отриманні.`;
+          updatePageMeta({
+            title: `${productData.name} — купити в Autoplamb`,
+            description: metaDesc,
+            ogType: 'product',
+            ogImage: getSanitizedProductGallery(productData)[0] || getCuratedFallback(productData.name, productData.type, productData.category, productData.id),
+          });
           fetchRecommended(productData.category, data.id);
         }
       } catch (error) {
@@ -231,7 +244,7 @@ const ProductPage: React.FC = () => {
                     <span className="font-semibold text-blue-600 dark:text-blue-400 uppercase tracking-wider">
                       {product.category}
                     </span>
-                    {product.brand && (
+                    {product.brand && !/^[-—–._/\\]+$/.test(product.brand.trim()) && (
                       <>
                         <span aria-hidden="true">·</span>
                         <span className="font-semibold text-slate-700 dark:text-zinc-300 uppercase tracking-wider truncate">

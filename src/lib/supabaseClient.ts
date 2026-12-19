@@ -17,16 +17,17 @@ import {
   Timestamp,
   limit as fsLimit,
 } from 'firebase/firestore';
-import { db, auth } from './firebase';
+import { db, auth, firebaseConfig } from './firebase';
+import { formatAdminEmailsLabel } from '../config/adminConfig';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
 
 const STORAGE_PREFIX = 'autoplumb_db_';
 const IDB_NAME = 'autoplumb_firestore_cache';
 const IDB_STORE = 'catalog';
 const IDB_VERSION = 1;
-const CATALOG_CACHE_KEY = 'products_v1';
+const CATALOG_CACHE_KEY = `products_v1_${firebaseConfig.projectId}`;
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-const COUNT_STORAGE_KEY = 'products_count_v1';
+const COUNT_STORAGE_KEY = `products_count_v1_${firebaseConfig.projectId}`;
 const COUNT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
 
 const memoryCache = new Map<string, any>();
@@ -237,6 +238,17 @@ export async function invalidateProductsCache(): Promise<void> {
   cachedCountTimestamp = 0;
   inFlightCatalogPromise = null;
   inFlightCountPromise = null;
+  memoryCache.delete(COUNT_STORAGE_KEY);
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.removeItem(STORAGE_PREFIX + COUNT_STORAGE_KEY);
+      localStorage.removeItem('autoplumb_brands_v2_auto');
+      localStorage.removeItem('autoplumb_brands_v2_plumbing');
+      localStorage.removeItem('autoplumb_brands_auto');
+      localStorage.removeItem('autoplumb_brands_plumbing');
+      localStorage.removeItem('edited_product_ids');
+    } catch {}
+  }
   const database = await openCacheDb();
   if (!database) return;
   return new Promise((resolve) => {
@@ -249,6 +261,44 @@ export async function invalidateProductsCache(): Promise<void> {
       resolve();
     }
   });
+}
+
+export async function patchCachedProducts(
+  patches: Map<string, Record<string, any>> | Array<{ id: string; changes: Record<string, any> }>
+): Promise<void> {
+  const patchMap =
+    patches instanceof Map
+      ? patches
+      : new Map(patches.map((p) => [String(p.id), p.changes]));
+  if (patchMap.size === 0) return;
+
+  if (!memoryProducts) {
+    const idb = await readIdbCatalog();
+    if (idb?.items?.length) {
+      memoryProducts = idb.items;
+      memoryProductsTimestamp = idb.updatedAt;
+    }
+  }
+
+  if (memoryProducts) {
+    const updatedRows: any[] = [];
+    memoryProducts = memoryProducts.map((p) => {
+      const patch = patchMap.get(String(p.id));
+      if (!patch) return p;
+      const merged = normalizeDoc('products', String(p.id), {
+        ...p,
+        ...patch,
+        updated_at: new Date().toISOString(),
+      });
+      updatedRows.push(merged);
+      return merged;
+    });
+    memoryProductsTimestamp = Date.now();
+    await writeIdbCatalog(memoryProducts).catch(() => {});
+    if (updatedRows.length > 0) {
+      emitDbChange('products', updatedRows);
+    }
+  }
 }
 
 export async function getCatalogCacheInfo(): Promise<{ cachedCount: number; updatedAt: number | null }> {
@@ -268,7 +318,7 @@ const initialContent = [
     value: {
       maintenanceMode: false,
       techBannerMode: false,
-      storeName: 'AutoPlumb',
+      storeName: 'Autoplamb',
       phone: '+38 (067) 123-45-67',
       supportEmail: 'support@autoplumb.ua',
       notifications: true,
@@ -717,7 +767,7 @@ async function executeFirestoreQuery(
     } catch (err: any) {
       notifyQuotaIfNeeded(err);
       const errMsg = isPermissionError(err)
-        ? 'Немає прав на видалення. Увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).'
+        ? `Немає прав на видалення. Увійдіть через Google-акаунт адміністратора (${formatAdminEmailsLabel()}).`
         : err?.message || 'Помилка видалення в Firestore';
       return {
         data: { message: errMsg, code: isPermissionError(err) ? '42501' : 'FIRESTORE_ERR' },
@@ -747,21 +797,39 @@ async function executeFirestoreQuery(
 
           for (const raw of slice) {
             const ref = raw.id ? doc(db, 'products', String(raw.id)) : doc(collection(db, 'products'));
-            const img = raw.image_url || raw.image || '';
+            const img = String(raw.image_url || raw.image || '').trim();
+            const safeName = (String(raw.name || '').trim() || 'Товар').slice(0, 195);
+            const rawPrice = Number(raw.price ?? 0);
+            const safePrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? rawPrice : 0;
+            const rawStock = Number(raw.stock ?? 1);
+            const safeStock = Number.isFinite(rawStock) && rawStock >= 0 ? Math.floor(rawStock) : 0;
             const firestorePayload: Record<string, any> = {
-              name: String(raw.name || 'Товар'),
-              price: Number(raw.price || 0),
-              category: String(raw.category || 'Загальне'),
-              description: String(raw.description || ''),
+              name: safeName,
+              price: safePrice,
+              category: (String(raw.category || '').trim() || 'Загальне').slice(0, 95),
+              description: String(raw.description || '').slice(0, 10000),
               image: img,
               image_url: img,
-              stock: Number(raw.stock ?? 1),
+              stock: safeStock,
               type: raw.type === 'plumbing' ? 'plumbing' : 'auto',
-              brand: String(raw.brand || ''),
-              article: String(raw.article || ''),
+              brand: String(raw.brand || '').trim().slice(0, 95),
+              article: String(raw.article || '').trim().slice(0, 95),
               created_at: serverTimestamp(),
             };
-            if (raw.specs !== undefined) {
+            if (Array.isArray(raw.images)) {
+              firestorePayload.images = raw.images.filter((u: unknown) => typeof u === 'string' && u.trim().length > 0);
+            } else if (img) {
+              firestorePayload.images = [img];
+            } else {
+              firestorePayload.images = [];
+            }
+            if (typeof raw.photoApproved === 'boolean') {
+              firestorePayload.photoApproved = raw.photoApproved;
+            }
+            if (typeof raw.photoManual === 'boolean') {
+              firestorePayload.photoManual = raw.photoManual;
+            }
+            if (raw.specs !== undefined && raw.specs !== null) {
               firestorePayload.specs = typeof raw.specs === 'string' ? raw.specs : JSON.stringify(raw.specs);
             }
             batch.set(ref, firestorePayload, isUpsert ? { merge: true } : undefined as any);
@@ -982,7 +1050,7 @@ async function executeFirestoreQuery(
     } catch (err: any) {
       notifyQuotaIfNeeded(err);
       const errMsg = isPermissionError(err)
-        ? 'Доступ заборонено правилами Firestore. Для запису увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).'
+        ? `Доступ заборонено правилами Firestore. Для запису увійдіть через Google-акаунт адміністратора (${formatAdminEmailsLabel()}).`
         : err?.message || 'Помилка запису в Firestore';
       return {
         data: { message: errMsg, code: isPermissionError(err) ? '42501' : 'FIRESTORE_ERR' },
@@ -1011,6 +1079,10 @@ async function executeFirestoreQuery(
         }
 
         const firestoreUpdates: Record<string, any> = { ...updates };
+        delete firestoreUpdates.purchase_price;
+        delete firestoreUpdates.purchasePrice;
+        delete firestoreUpdates.warehouse_location;
+        delete firestoreUpdates.warehouseLocation;
         if (updates.image !== undefined || updates.image_url !== undefined) {
           const img = updates.image_url ?? updates.image ?? '';
           firestoreUpdates.image = img;
@@ -1020,13 +1092,39 @@ async function executeFirestoreQuery(
         if (firestoreUpdates.stock !== undefined) firestoreUpdates.stock = Number(firestoreUpdates.stock);
         firestoreUpdates.updated_at = serverTimestamp();
 
+        const cachedById = new Map<string, any>();
+        if (memoryProducts) {
+          memoryProducts.forEach((p) => cachedById.set(String(p.id), p));
+        }
+
         const updatedRows: any[] = [];
         for (const id of targetIds) {
           const ref = doc(db, 'products', id);
+          const existing = cachedById.get(id);
+          const safePayload: Record<string, any> = { ...firestoreUpdates };
+          if (existing) {
+            if (safePayload.name === undefined) {
+              const nm = typeof existing.name === 'string' ? existing.name.trim() : '';
+              safePayload.name = (nm || `Товар ${id.slice(0, 40)}`).slice(0, 195);
+            }
+            if (safePayload.price === undefined) {
+              const pNum = Number(existing.price);
+              safePayload.price = Number.isFinite(pNum) && pNum >= 0 ? pNum : 0;
+            }
+            if (safePayload.type === undefined) {
+              safePayload.type = existing.type === 'plumbing' ? 'plumbing' : 'auto';
+            }
+            if (safePayload.brand === undefined) {
+              safePayload.brand = String(existing.brand ?? '').slice(0, 95);
+            }
+            if (safePayload.category === undefined) {
+              safePayload.category = String(existing.category ?? '').slice(0, 95);
+            }
+          }
           if (method === 'PUT') {
-            await setDoc(ref, firestoreUpdates, { merge: true });
+            await setDoc(ref, safePayload, { merge: true });
           } else {
-            await updateDoc(ref, firestoreUpdates);
+            await updateDoc(ref, safePayload);
           }
 
           if (memoryProducts) {
@@ -1108,7 +1206,7 @@ async function executeFirestoreQuery(
     } catch (err: any) {
       notifyQuotaIfNeeded(err);
       const errMsg = isPermissionError(err)
-        ? 'Доступ заборонено правилами Firestore. Для редагування увійдіть через Google-акаунт адміністратора (vajopyrto@gmail.com).'
+        ? `Доступ заборонено правилами Firestore. Для редагування увійдіть через Google-акаунт адміністратора (${formatAdminEmailsLabel()}).`
         : err?.message || 'Помилка оновлення в Firestore';
       return {
         data: { message: errMsg, code: isPermissionError(err) ? '42501' : 'FIRESTORE_ERR' },

@@ -16,6 +16,7 @@ import { supabase } from '../lib/supabaseClient';
 import { auth } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { triggerHaptic } from '../lib/telegram';
+import { DeliveryAddressHelper } from '../components/DeliveryAddressHelper';
 
 export const CheckoutPage: React.FC = () => {
   const { items, total, clearCart } = useCart();
@@ -340,7 +341,13 @@ export const CheckoutPage: React.FC = () => {
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
-                    onClick={() => setFormData({ ...formData, deliveryMethod: 'nova_poshta' })}
+                    onClick={() =>
+                      setFormData(prev => ({
+                        ...prev,
+                        deliveryMethod: 'nova_poshta',
+                        address: prev.deliveryMethod === 'nova_poshta' ? prev.address : '',
+                      }))
+                    }
                     className={`min-h-[48px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       formData.deliveryMethod === 'nova_poshta'
                         ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500 ring-2 ring-blue-600/20'
@@ -353,7 +360,13 @@ export const CheckoutPage: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => setFormData({ ...formData, deliveryMethod: 'ukrposhta' })}
+                    onClick={() =>
+                      setFormData(prev => ({
+                        ...prev,
+                        deliveryMethod: 'ukrposhta',
+                        address: prev.deliveryMethod === 'ukrposhta' ? prev.address : '',
+                      }))
+                    }
                     className={`min-h-[48px] p-3 rounded-xl border text-left transition-all cursor-pointer ${
                       formData.deliveryMethod === 'ukrposhta'
                         ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-500 ring-2 ring-blue-600/20'
@@ -401,33 +414,13 @@ export const CheckoutPage: React.FC = () => {
                       </div>
                     )}
 
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">
-                        Місто або селище <span className="text-rose-500">*</span>
-                      </label>
-                      <input
-                        required
-                        type="text"
-                        autoComplete="address-level2"
-                        placeholder="Київ, Львів, Вінниця, Полтава..."
-                        className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
-                        value={formData.city}
-                        onChange={e => setFormData({ ...formData, city: e.target.value })}
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-bold text-slate-600 dark:text-zinc-400 mb-1.5 uppercase tracking-wider">
-                        Номер відділення або адреса <span className="text-rose-500">*</span>
-                      </label>
-                      <textarea
-                        required
-                        placeholder="Відділення № або точна адреса доставки"
-                        className="w-full bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all h-20 resize-none"
-                        value={formData.address}
-                        onChange={e => setFormData({ ...formData, address: e.target.value })}
-                      />
-                    </div>
+                    <DeliveryAddressHelper
+                      deliveryMethod={formData.deliveryMethod === 'ukrposhta' ? 'ukrposhta' : 'nova_poshta'}
+                      city={formData.city}
+                      address={formData.address}
+                      onCityChange={nextCity => setFormData(prev => ({ ...prev, city: nextCity }))}
+                      onAddressChange={nextAddress => setFormData(prev => ({ ...prev, address: nextAddress }))}
+                    />
                   </>
                 )}
 

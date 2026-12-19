@@ -72,9 +72,9 @@ service cloud.firestore {
 
     function isAdmin() {
       return isAuthenticated() &&
-        ((exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin') ||
-         (request.auth.token.email == "vajopyrto@gmail.com" && request.auth.token.email_verified == true) ||
-         (request.auth.token.email == "pusistije@gmail.com" && request.auth.token.email_verified == true));
+        ((request.auth.token.email == "vajopyrto@gmail.com" && request.auth.token.email_verified == true) ||
+         (request.auth.token.email == "pusistije@gmail.com" && request.auth.token.email_verified == true) ||
+         (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'));
     }
 
     function isOwner(userId) {
@@ -85,12 +85,28 @@ service cloud.firestore {
       return request.resource.data.keys().hasOnly(fields);
     }
 
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isValidProduct(data) {
       return data.name is string && data.name.size() > 0 && data.name.size() < 200 &&
              data.price is number && data.price >= 0 &&
              data.type in ['auto', 'plumbing'] &&
              (!('brand' in data) || (data.brand is string && data.brand.size() < 100)) &&
-             (!('category' in data) || (data.category is string && data.category.size() < 100));
+             (!('category' in data) || (data.category is string && data.category.size() < 100)) &&
+             !('purchase_price' in data) &&
+             !('purchasePrice' in data) &&
+             !('warehouse_location' in data) &&
+             !('warehouseLocation' in data);
+    }
+
+    function isValidProductInternal(data, productId) {
+      return data.keys().hasAll(['productId']) &&
+             data.keys().hasOnly(['productId', 'purchase_price', 'warehouse_location', 'updated_at']) &&
+             data.productId is string && data.productId == productId &&
+             (!('purchase_price' in data) || data.purchase_price == null || (data.purchase_price is number && data.purchase_price >= 0)) &&
+             (!('warehouse_location' in data) || (data.warehouse_location is string && data.warehouse_location.size() <= 200));
     }
 
     function isValidOrder(data) {
@@ -124,6 +140,14 @@ service cloud.firestore {
       allow create: if isAdmin() && isValidProduct(request.resource.data);
       allow update: if isAdmin() && isValidProduct(request.resource.data);
       allow delete: if isAdmin();
+    }
+
+    match /product_internal/{productId} {
+      allow get: if isAdmin() && isValidId(productId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(productId) && isValidProductInternal(request.resource.data, productId);
+      allow update: if isAdmin() && isValidId(productId) && isValidProductInternal(request.resource.data, productId);
+      allow delete: if isAdmin() && isValidId(productId);
     }
 
     match /orders/{orderId} {
@@ -172,10 +196,22 @@ service cloud.firestore {
     }
 
     match /chats/{chatId} {
-      allow read, write: if true;
-      
+      allow get: if true;
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() ||
+        (request.resource.data.customerName is string &&
+         request.resource.data.customerName.size() > 0 &&
+         request.resource.data.customerName.size() <= 120);
+      allow delete: if isAdmin();
+
       match /messages/{messageId} {
-        allow read, write: if true;
+        allow get, list: if true;
+        allow create: if isAdmin() ||
+          (request.resource.data.text is string &&
+           request.resource.data.text.size() > 0 &&
+           request.resource.data.text.size() <= 4000 &&
+           request.resource.data.senderType == 'customer');
+        allow update, delete: if isAdmin();
       }
     }
   }

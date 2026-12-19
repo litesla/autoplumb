@@ -1,0 +1,407 @@
+import { normalizeImageUrl, splitProductImageUrls } from './photoStorageService';
+import { extractStorageFileHash } from './photoMaintenanceService';
+import { isWatermarkedOrBadPhoto } from './productImageService';
+
+export type AutopilotStatus = 'idle' | 'running' | 'pausing' | 'paused' | 'completed' | 'quota_paused';
+
+export type AutopilotScope = 'missing_and_duplicates' | 'missing_only' | 'all_issues';
+
+export interface AutopilotNeedsReviewItem {
+  id: string;
+  name: string;
+  category: string;
+  type: 'auto' | 'plumbing';
+  stock: number;
+  reason: string;
+  triedQueries?: string[];
+  updatedAt: string;
+}
+
+export interface AutopilotAssignedLogEntry {
+  id: string;
+  name: string;
+  category: string;
+  type: 'auto' | 'plumbing';
+  stock: number;
+  imageUrl: string;
+  sourceUrl: string;
+  domain: string;
+  relevanceScore: number;
+  strategy: string;
+  rawSha256?: string;
+  compressedHash: string;
+  assignedAt: string;
+  persisted: boolean;
+}
+
+export interface AutopilotSettings {
+  scope: AutopilotScope;
+  useAiQueryExpansion: boolean;
+  minRelevance: number;
+  batchFlushSize: number;
+  prioritizeInStock: boolean;
+}
+
+export interface AutopilotPersistedState {
+  version: number;
+  sessionId: string;
+  updatedAt: string;
+  settings: AutopilotSettings;
+  processedIds: string[];
+  needsReview: Record<string, AutopilotNeedsReviewItem>;
+  rejectedSourceUrls: string[];
+  rejectedHashes: string[];
+  recentAssigned: AutopilotAssignedLogEntry[];
+  stats: {
+    assignedWeb: number;
+    assignedAiQuery: number;
+    sentToReview: number;
+    duplicatesSkipped: number;
+    batchesCommitted: number;
+  };
+}
+
+export interface AutopilotQueueItem {
+  id: string;
+  name: string;
+  article: string;
+  brand: string;
+  category: string;
+  type: 'auto' | 'plumbing';
+  price: number;
+  stock: number;
+  currentImageUrl: string;
+  isDuplicate: boolean;
+  isMissing: boolean;
+  isBad: boolean;
+  bucket: 'in_stock' | 'out_of_stock';
+}
+
+export const AUTOPILOT_STORAGE_KEY = 'autoplumb_photo_autopilot_v2';
+
+export const DEFAULT_AUTOPILOT_SETTINGS: AutopilotSettings = {
+  scope: 'missing_and_duplicates',
+  useAiQueryExpansion: true,
+  minRelevance: 20,
+  batchFlushSize: 10,
+  prioritizeInStock: true,
+};
+
+export function normalizeSourceTrackingKey(url?: string | null): string {
+  const clean = normalizeImageUrl(String(url || ''));
+  if (!clean) return '';
+  return clean
+    .replace(/#.*$/, '')
+    .replace(/[?&](?:utm_[^&]+|fbclid=[^&]+|gclid=[^&]+)/gi, '')
+    .toLowerCase();
+}
+
+export function parseSpecsSafe(specs: any): Record<string, any> {
+  if (!specs) return {};
+  if (typeof specs === 'object') return { ...specs };
+  if (typeof specs === 'string') {
+    try {
+      const parsed = JSON.parse(specs);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+export function createInitialAutopilotState(): AutopilotPersistedState {
+  return {
+    version: 2,
+    sessionId: `ap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+    updatedAt: new Date().toISOString(),
+    settings: { ...DEFAULT_AUTOPILOT_SETTINGS },
+    processedIds: [],
+    needsReview: {},
+    rejectedSourceUrls: [],
+    rejectedHashes: [],
+    recentAssigned: [],
+    stats: {
+      assignedWeb: 0,
+      assignedAiQuery: 0,
+      sentToReview: 0,
+      duplicatesSkipped: 0,
+      batchesCommitted: 0,
+    },
+  };
+}
+
+export function loadAutopilotState(): AutopilotPersistedState {
+  try {
+    const raw = localStorage.getItem(AUTOPILOT_STORAGE_KEY);
+    if (!raw) return createInitialAutopilotState();
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return createInitialAutopilotState();
+    const base = createInitialAutopilotState();
+    return {
+      ...base,
+      ...parsed,
+      settings: {
+        ...DEFAULT_AUTOPILOT_SETTINGS,
+        ...(parsed.settings || {}),
+      },
+      processedIds: Array.isArray(parsed.processedIds) ? parsed.processedIds : [],
+      needsReview: parsed.needsReview && typeof parsed.needsReview === 'object' ? parsed.needsReview : {},
+      rejectedSourceUrls: Array.isArray(parsed.rejectedSourceUrls) ? parsed.rejectedSourceUrls : [],
+      rejectedHashes: Array.isArray(parsed.rejectedHashes) ? parsed.rejectedHashes : [],
+      recentAssigned: Array.isArray(parsed.recentAssigned) ? parsed.recentAssigned.slice(0, 60) : [],
+      stats: {
+        ...base.stats,
+        ...(parsed.stats || {}),
+      },
+    };
+  } catch {
+    return createInitialAutopilotState();
+  }
+}
+
+export function saveAutopilotState(state: AutopilotPersistedState): void {
+  try {
+    const trimmed: AutopilotPersistedState = {
+      ...state,
+      updatedAt: new Date().toISOString(),
+      // Cap log & rejected arrays so localStorage stays lean even on 10k catalogs
+      recentAssigned: state.recentAssigned.slice(0, 60),
+      rejectedSourceUrls: state.rejectedSourceUrls.slice(-2500),
+      rejectedHashes: state.rejectedHashes.slice(-2500),
+    };
+    localStorage.setItem(AUTOPILOT_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch (err) {
+    console.warn('Could not persist autopilot checkpoint:', err);
+  }
+}
+
+/**
+ * Extracts every currently used normalized image URL, original web source URL (from specs.photoSourceUrl),
+ * and SHA-256 / Storage file hash across the entire catalog + manual blacklist so ZERO duplicates can ever be assigned.
+ */
+export function buildGlobalUniquenessRegistry(
+  products: any[],
+  rejectedSourceUrls: string[] = [],
+  rejectedHashes: string[] = []
+): {
+  usedUrls: Set<string>;
+  usedHashes: Set<string>;
+  urlFrequency: Map<string, number>;
+  primaryKeeperByUrl: Map<string, string>;
+} {
+  const usedUrls = new Set<string>();
+  const usedHashes = new Set<string>();
+  const urlFrequency = new Map<string, number>();
+  const docsByUrl = new Map<string, Array<{ id: string; stock: number; price: number; manual: boolean }>>();
+
+  for (const rUrl of rejectedSourceUrls) {
+    const norm = normalizeSourceTrackingKey(rUrl);
+    if (norm) usedUrls.add(norm);
+  }
+  for (const rHash of rejectedHashes) {
+    const h = String(rHash || '').trim().toLowerCase();
+    if (h.length >= 10) usedHashes.add(h);
+  }
+
+  for (const p of products) {
+    const id = String(p.id);
+    const raw = String(p.raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+    const firstToken = splitProductImageUrls(raw)[0] || raw;
+    const normUrl = normalizeImageUrl(firstToken);
+    const specsObj = parseSpecsSafe(p.specs);
+
+    if (normUrl) {
+      urlFrequency.set(normUrl, (urlFrequency.get(normUrl) || 0) + 1);
+      const trackKey = normalizeSourceTrackingKey(normUrl);
+      if (trackKey) usedUrls.add(trackKey);
+
+      const storageHash = extractStorageFileHash(normUrl);
+      if (storageHash) usedHashes.add(storageHash);
+
+      const bucket = docsByUrl.get(normUrl) || [];
+      bucket.push({
+        id,
+        stock: Number(p.stock ?? 0) || 0,
+        price: Number(p.price ?? 0) || 0,
+        manual: Boolean(specsObj.photoManual),
+      });
+      docsByUrl.set(normUrl, bucket);
+    }
+
+    // Track original web source URL & content hashes stored in specs metadata
+    if (typeof specsObj.photoSourceUrl === 'string' && specsObj.photoSourceUrl.trim()) {
+      const normSrc = normalizeSourceTrackingKey(specsObj.photoSourceUrl);
+      if (normSrc) usedUrls.add(normSrc);
+    }
+    if (typeof specsObj.photoHash === 'string' && specsObj.photoHash.trim().length >= 10) {
+      usedHashes.add(specsObj.photoHash.trim().toLowerCase());
+    }
+    if (typeof specsObj.photoRawSha256 === 'string' && specsObj.photoRawSha256.trim().length >= 10) {
+      const fullSha = specsObj.photoRawSha256.trim().toLowerCase();
+      usedHashes.add(fullSha);
+      usedHashes.add(fullSha.slice(0, 24));
+    }
+  }
+
+  // For duplicate URL clusters, keep the photo ONLY on the highest-priority product (in-stock first, manual preferred)
+  // so the remaining copies get unique replacement photos from Autopilot!
+  const primaryKeeperByUrl = new Map<string, string>();
+  docsByUrl.forEach((entries, url) => {
+    if (entries.length < 2) return;
+    entries.sort((a, b) => {
+      if (a.manual !== b.manual) return a.manual ? -1 : 1;
+      const aInStock = a.stock > 0 ? 1 : 0;
+      const bInStock = b.stock > 0 ? 1 : 0;
+      if (aInStock !== bInStock) return bInStock - aInStock;
+      if (a.stock !== b.stock) return b.stock - a.stock;
+      return b.price - a.price || a.id.localeCompare(b.id);
+    });
+    primaryKeeperByUrl.set(url, entries[0].id);
+  });
+
+  return { usedUrls, usedHashes, urlFrequency, primaryKeeperByUrl };
+}
+
+/**
+ * Builds the deterministic priority queue for Autopilot:
+ *  - Bucket 1: In-stock products (stock > 0), sorted by stock desc, price desc
+ *  - Bucket 2: Out-of-stock products (stock <= 0), sorted by price desc, name asc
+ * Excludes items already processed in the current checkpoint or sitting in `needsReview`.
+ */
+export function buildAutopilotPriorityQueue(
+  products: any[],
+  state: AutopilotPersistedState,
+  registry: ReturnType<typeof buildGlobalUniquenessRegistry>,
+  options?: { includeReviewItems?: boolean; onlyIds?: Set<string> }
+): {
+  queue: AutopilotQueueItem[];
+  inStockCount: number;
+  outOfStockCount: number;
+  totalCatalogEligible: number;
+  duplicateSecondaryCount: number;
+  missingCount: number;
+} {
+  const processedSet = new Set(state.processedIds);
+  const reviewSet = new Set(Object.keys(state.needsReview));
+  const scope = state.settings.scope;
+
+  const eligibleAll: AutopilotQueueItem[] = [];
+  let duplicateSecondaryCount = 0;
+  let missingCount = 0;
+
+  for (const p of products) {
+    const id = String(p.id);
+    if (options?.onlyIds && !options.onlyIds.has(id)) continue;
+
+    const raw = String(p.raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+    const firstToken = splitProductImageUrls(raw)[0] || raw;
+    const normUrl = normalizeImageUrl(firstToken);
+    const freq = normUrl ? registry.urlFrequency.get(normUrl) || 0 : 0;
+    const isMissing = !normUrl;
+    const isBad = Boolean(normUrl && isWatermarkedOrBadPhoto(normUrl, String(p.name || '')));
+    // A product is a "duplicate secondary" if its photo is shared with >= 2 items AND it is NOT the primary keeper
+    const isDuplicate = Boolean(
+      normUrl && freq >= 2 && registry.primaryKeeperByUrl.get(normUrl) !== id
+    );
+
+    if (isMissing) missingCount++;
+    if (isDuplicate) duplicateSecondaryCount++;
+
+    let needsPhoto = false;
+    if (scope === 'missing_only') {
+      needsPhoto = isMissing;
+    } else if (scope === 'missing_and_duplicates') {
+      needsPhoto = isMissing || isDuplicate || isBad;
+    } else {
+      // all_issues: missing, any duplicate secondary, bad/watermarked, or local generic studio asset
+      needsPhoto = isMissing || isDuplicate || isBad || normUrl.startsWith('/images/');
+    }
+
+    if (!needsPhoto && !options?.onlyIds) continue;
+
+    const stock = Number(p.stock ?? 0) || 0;
+    const price = Number(p.price ?? 0) || 0;
+
+    eligibleAll.push({
+      id,
+      name: String(p.name || '').trim(),
+      article: String(p.article || '').trim(),
+      brand: String(p.brand || '').trim(),
+      category: String(p.category || '').trim(),
+      type: p.type === 'plumbing' ? 'plumbing' : 'auto',
+      price: Number.isFinite(price) ? price : 0,
+      stock: Number.isFinite(stock) ? stock : 0,
+      currentImageUrl: normUrl,
+      isDuplicate,
+      isMissing,
+      isBad,
+      bucket: stock > 0 ? 'in_stock' : 'out_of_stock',
+    });
+  }
+
+  const remaining = eligibleAll.filter((item) => {
+    if (options?.onlyIds) return true;
+    if (processedSet.has(item.id)) return false;
+    if (!options?.includeReviewItems && reviewSet.has(item.id)) return false;
+    return true;
+  });
+
+  // Sort: In-stock first (if enabled), missing before duplicates, then stock desc, price desc
+  remaining.sort((a, b) => {
+    if (state.settings.prioritizeInStock) {
+      if (a.bucket !== b.bucket) return a.bucket === 'in_stock' ? -1 : 1;
+    }
+    if (a.isMissing !== b.isMissing) return a.isMissing ? -1 : 1;
+    if (a.stock !== b.stock) return b.stock - a.stock;
+    if (a.price !== b.price) return b.price - a.price;
+    return a.name.localeCompare(b.name, 'uk');
+  });
+
+  const inStockCount = remaining.filter((i) => i.bucket === 'in_stock').length;
+  const outOfStockCount = remaining.length - inStockCount;
+
+  return {
+    queue: remaining,
+    inStockCount,
+    outOfStockCount,
+    totalCatalogEligible: eligibleAll.length,
+    duplicateSecondaryCount,
+    missingCount,
+  };
+}
+
+/**
+ * Syncs global exclusion URLs & hashes to the server session registry in safe chunks so every
+ * `/api/ai/photos/find-web` and `/api/ai/photos/import-web` call enforces 100% catalog-wide uniqueness.
+ */
+export async function syncAutopilotSessionRegistry(
+  sessionId: string,
+  usedUrls: Set<string>,
+  usedHashes: Set<string>,
+  authHeaders: Record<string, string>,
+  signal?: AbortSignal
+): Promise<void> {
+  const urlsArr = Array.from(usedUrls);
+  const hashesArr = Array.from(usedHashes);
+  const CHUNK = 4000;
+  const totalChunks = Math.max(1, Math.ceil(Math.max(urlsArr.length, hashesArr.length) / CHUNK));
+
+  for (let i = 0; i < totalChunks; i++) {
+    const resp = await fetch('/api/ai/photos/session/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      signal,
+      body: JSON.stringify({
+        sessionId,
+        reset: i === 0,
+        urls: urlsArr.slice(i * CHUNK, (i + 1) * CHUNK),
+        hashes: hashesArr.slice(i * CHUNK, (i + 1) * CHUNK),
+      }),
+    });
+    if (!resp.ok) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData?.error || `Не вдалося синхронізувати реєстр унікальності (${resp.status})`);
+    }
+  }
+}

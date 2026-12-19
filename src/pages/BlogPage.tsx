@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import { BookOpen, Calendar, User, ArrowRight, Search } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
+import { updatePageMeta } from '../lib/seo';
 
 export interface BlogPost {
   id: string;
@@ -24,6 +25,12 @@ export const BlogPage: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
 
   useEffect(() => {
+    updatePageMeta({
+      title: 'Блог та поради — Autoplamb',
+      description: 'Корисні статті про вибір автозапчастин, обслуговування МТЗ/ЮМЗ та монтаж сантехніки від експертів Autoplamb.',
+      canonicalPath: '/blog',
+    });
+
     const fetchBlog = async () => {
       const { data } = await supabase
         .from('blog')
@@ -75,7 +82,7 @@ export const BlogPage: React.FC = () => {
             <span>Корисні матеріали</span>
           </div>
           <h1 className="text-2xl sm:text-4xl font-display font-extrabold text-slate-900 dark:text-white mb-2 tracking-tight">
-            Блог AutoPlumb
+            Блог Autoplamb
           </h1>
           <p className="text-xs sm:text-base text-slate-500 dark:text-zinc-400 max-w-2xl sm:mx-auto">
             Практичні поради щодо підбору запчастин МТЗ/ЮМЗ, автотоварів та інженерної сантехніки.
@@ -137,8 +144,15 @@ export const BlogPage: React.FC = () => {
                     <img
                       src={post.image}
                       alt={post.title}
+                      loading="lazy"
+                      decoding="async"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                       referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        if (!e.currentTarget.src.endsWith('/images/tools_wrench_clean.jpg')) {
+                          e.currentTarget.src = '/images/tools_wrench_clean.jpg';
+                        }
+                      }}
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center text-white/30">

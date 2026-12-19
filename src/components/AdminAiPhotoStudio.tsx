@@ -20,16 +20,31 @@ import {
   Upload,
   StopCircle,
   X,
+  Loader2,
+  GitMerge,
+  Globe,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { doc, writeBatch, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
-import { db, auth, signInWithGoogle } from '../lib/firebase';
-import { supabase, invalidateProductsCache } from '../lib/supabaseClient';
+import { db, auth, signInWithGoogle, getAdminAuthHeaders } from '../lib/firebase';
+import { supabase, patchCachedProducts } from '../lib/supabaseClient';
 import {
   auditProductPhoto,
   ProductPhotoAuditResult,
 } from '../services/aiPhotoAudit';
+import { pickLeastUsedCuratedFallback } from '../services/productImageService';
+import {
+  uploadProcessedProductImage,
+  importWebImageToStorage,
+  WebPhotoCandidate,
+  normalizeImageUrl,
+  splitProductImageUrls,
+} from '../services/photoStorageService';
+import { AdminPhotoMaintenanceModal } from './AdminPhotoMaintenanceModal';
+import { AdminPhotoAutopilotPanel } from './AdminPhotoAutopilotPanel';
+import { extractDocumentPhotoArray } from '../services/photoMaintenanceService';
+import { ADMIN_EMAILS as FIRESTORE_ADMIN_EMAILS } from '../config/adminConfig';
 import { Product } from '../lib/utils';
 
 interface AdminAiPhotoStudioProps {
@@ -39,8 +54,6 @@ interface AdminAiPhotoStudioProps {
   preselectedIds?: (string | number)[];
   onClearPreselected?: () => void;
 }
-
-const FIRESTORE_ADMIN_EMAILS = ['vajopyrto@gmail.com', 'pusistije@gmail.com'];
 
 function parseSpecsObject(specs: any): Record<string, any> {
   if (!specs) return {};
@@ -56,42 +69,53 @@ function parseSpecsObject(specs: any): Record<string, any> {
   return {};
 }
 
-async function compressImageFileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Не вдалося прочитати файл'));
-    reader.onload = (e) => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Файл не є коректним зображенням'));
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        let width = img.width;
-        let height = img.height;
-        const maxDim = 800;
-        if (width > maxDim || height > maxDim) {
-          if (width > height) {
-            height = Math.round((height * maxDim) / width);
-            width = maxDim;
-          } else {
-            width = Math.round((width * maxDim) / height);
-            height = maxDim;
-          }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(e.target?.result || ''));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL('image/jpeg', 0.78));
-      };
-      img.src = String(e.target?.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
-}
+const StudioCardImage: React.FC<{
+  src: string;
+  alt: string;
+  isBroken: boolean;
+  onBroken: () => void;
+}> = ({ src, alt, isBroken, onBroken }) => {
+  const imgRef = useRef<HTMLImageElement>(null);
+  const [isLoading, setIsLoading] = useState(Boolean(src && !src.startsWith('data:')));
+
+  useEffect(() => {
+    const alreadyComplete = Boolean(imgRef.current?.complete && imgRef.current.naturalWidth > 0);
+    setIsLoading(Boolean(src && !src.startsWith('data:') && !alreadyComplete));
+  }, [src]);
+
+  if (!src || isBroken) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center text-gray-400 p-2 text-center">
+        <ImageIcon size={24} />
+        <span className="text-[9px] font-bold mt-1">
+          {isBroken ? 'Посилання бите' : 'Немає фото'}
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      {isLoading && (
+        <div className="absolute inset-0 bg-gray-100/80 dark:bg-gray-900/80 flex items-center justify-center z-[1]">
+          <Loader2 size={18} className="animate-spin text-blue-500" />
+        </div>
+      )}
+      <img
+        ref={imgRef}
+        src={src}
+        alt={alt}
+        referrerPolicy="no-referrer"
+        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+        onLoad={() => setIsLoading(false)}
+        onError={() => {
+          setIsLoading(false);
+          onBroken();
+        }}
+      />
+    </>
+  );
+};
 
 export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   products,
@@ -104,7 +128,11 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     () => new Set((preselectedIds || []).map((id) => String(id))),
     [preselectedIds]
   );
-  const [selectedFilter, setSelectedFilter] = useState<'selected' | 'all_issues' | 'duplicate' | 'watermark' | 'offtopic' | 'missing' | 'good'>(
+  const [studioTab, setStudioTab] = useState<'autopilot' | 'review' | 'catalog'>(() =>
+    preselectedIds && preselectedIds.length > 0 ? 'catalog' : 'autopilot'
+  );
+  const [reviewQueueCount, setReviewQueueCount] = useState<number>(0);
+  const [selectedFilter, setSelectedFilter] = useState<'selected' | 'all_issues' | 'shared_all' | 'duplicate' | 'watermark' | 'offtopic' | 'missing' | 'good'>(
     () => (preselectedIds && preselectedIds.length > 0 ? 'selected' : 'all_issues')
   );
   const [searchTerm, setSearchTerm] = useState('');
@@ -112,6 +140,10 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
   const [aiAnalysisResults, setAiAnalysisResults] = useState<Record<string, any>>({});
   const [aiErrorByProduct, setAiErrorByProduct] = useState<Record<string, string>>({});
+  const [webCandidatesByProduct, setWebCandidatesByProduct] = useState<Record<string, WebPhotoCandidate[]>>({});
+  const [searchingWebId, setSearchingWebId] = useState<string | null>(null);
+  const [importingWebKey, setImportingWebKey] = useState<string | null>(null);
+  const [isBatchWebImporting, setIsBatchWebImporting] = useState(false);
   const [selectedProductIds, setSelectedProductIds] = useState<string[]>([]);
   const [isApplyingBatch, setIsApplyingBatch] = useState(false);
   const [batchProgress, setBatchProgress] = useState(0);
@@ -126,10 +158,15 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   const [isLoadingFullCatalog, setIsLoadingFullCatalog] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
+  const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
   const [firebaseAdminEmail, setFirebaseAdminEmail] = useState<string | null>(
     () => auth.currentUser?.email || null
   );
+  const [firebaseEmailVerified, setFirebaseEmailVerified] = useState<boolean>(
+    () => Boolean(auth.currentUser?.emailVerified)
+  );
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
+  const [isPhotoMaintenanceOpen, setIsPhotoMaintenanceOpen] = useState(false);
   const [approvedSet, setApprovedSet] = useState<Set<string>>(() => {
     try {
       const saved = localStorage.getItem('autoplumb_approved_photos');
@@ -142,35 +179,41 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (fbUser) => {
       setFirebaseAdminEmail(fbUser?.email || null);
+      setFirebaseEmailVerified(Boolean(fbUser?.emailVerified));
     });
     return () => unsub();
   }, []);
 
   const hasFirestoreWriteAuth = Boolean(
-    firebaseAdminEmail && FIRESTORE_ADMIN_EMAILS.includes(firebaseAdminEmail.toLowerCase())
+    firebaseAdminEmail &&
+      firebaseEmailVerified &&
+      FIRESTORE_ADMIN_EMAILS.includes(firebaseAdminEmail.toLowerCase())
   );
 
   // Load full product catalog with real raw DB image URLs (uses IndexedDB/memory cache so it is fast)
-  const loadFullCatalog = useCallback(async (forceInvalidate = false) => {
+  const loadFullCatalog = useCallback(async (forceInvalidate = false): Promise<Product[]> => {
     setIsLoadingFullCatalog(true);
     try {
       if (forceInvalidate) {
+        const { invalidateProductsCache } = await import('../lib/supabaseClient');
         await invalidateProductsCache();
       }
       const { data, error } = await supabase.from('products').select('*');
       if (error) throw error;
       if (Array.isArray(data) && data.length > 0) {
-        setFullCatalogProducts(
-          data.map((item: any) => ({
-            ...item,
-            raw_image_url: item.image_url ?? item.image ?? '',
-            type: item.type || 'auto',
-          })) as Product[]
-        );
+        const mapped = data.map((item: any) => ({
+          ...item,
+          raw_image_url: item.image_url ?? item.image ?? '',
+          type: item.type || 'auto',
+        })) as Product[];
+        setFullCatalogProducts(mapped);
+        return mapped;
       }
+      return [];
     } catch (err: any) {
       console.error('Failed to load full catalog for AI Photo Audit:', err);
       setAnalysisError('Не вдалося завантажити повний каталог: ' + (err?.message || 'Помилка мережі'));
+      return [];
     } finally {
       setIsLoadingFullCatalog(false);
     }
@@ -182,9 +225,10 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
 
   const effectiveProducts = fullCatalogProducts && fullCatalogProducts.length > 0 ? fullCatalogProducts : products;
 
-  // Switch to 'selected' tab automatically when user enters Studio via "Аналіз фото (N)"
+  // Switch to 'catalog' -> 'selected' tab automatically when user enters Studio via "Аналіз фото (N)"
   useEffect(() => {
     if (preselectedSet.size > 0) {
+      setStudioTab('catalog');
       setSelectedFilter('selected');
       setSelectedProductIds(Array.from(preselectedSet));
     } else if (selectedFilter === 'selected') {
@@ -192,16 +236,42 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     }
   }, [preselectedSet]);
 
+  // Patch local catalog & parent product state after Autopilot Firestore batch flushes
+  const handleProductsPatchedLocally = useCallback(
+    (patches: Map<string, Record<string, any>>) => {
+      if (patches.size === 0) return;
+      setFullCatalogProducts((prev) =>
+        prev
+          ? prev.map((p: any) => {
+              const patch = patches.get(String(p.id));
+              return patch ? { ...p, ...patch } : p;
+            })
+          : prev
+      );
+      const propsById = new Map<string, Product>();
+      products.forEach((p) => propsById.set(String(p.id), p));
+      patches.forEach((patch, id) => {
+        const target = propsById.get(id);
+        if (target) {
+          onProductUpdated({ ...target, ...patch } as any);
+        }
+      });
+    },
+    [products, onProductUpdated]
+  );
+
   // Reset visible pagination on filter or search change
   useEffect(() => {
     setVisibleLimit(40);
   }, [selectedFilter, searchTerm]);
 
-  // Calculate frequency of each real DB image URL across all products to detect duplicates
+  // Calculate frequency of each normalized primary DB image URL across all products to detect duplicates
   const urlFrequencyMap = useMemo(() => {
     const map = new Map<string, number>();
     effectiveProducts.forEach((p: any) => {
-      const url = (p.raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+      const raw = (p.raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+      const firstToken = splitProductImageUrls(raw)[0] || raw;
+      const url = normalizeImageUrl(firstToken);
       if (url) {
         map.set(url, (map.get(url) || 0) + 1);
       }
@@ -209,8 +279,9 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     return map;
   }, [effectiveProducts]);
 
-  // Run audit on all products using raw DB URLs
+  // Run audit on all products using raw DB URLs with non-duplicate curated rotation
   const auditedProducts = useMemo(() => {
+    const suggestionRotationMap = new Map(urlFrequencyMap);
     return effectiveProducts.map((p: any) => {
       const realUrl = p.raw_image_url ?? p.image_url ?? p.image ?? '';
       return auditProductPhoto(
@@ -225,20 +296,25 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           specs: p.specs,
         },
         urlFrequencyMap,
-        approvedSet
+        approvedSet,
+        suggestionRotationMap
       );
     });
   }, [effectiveProducts, urlFrequencyMap, approvedSet]);
 
-  // Counts by category
+  // Counts by category (including sharedAll: every item whose current photo URL appears >= 2 times)
   const stats = useMemo(() => {
     let duplicate = 0;
     let watermark = 0;
     let offtopic = 0;
     let missing = 0;
     let good = 0;
+    let sharedAll = 0;
 
     auditedProducts.forEach((item) => {
+      const urlFreq = item.currentImageUrl ? urlFrequencyMap.get(item.currentImageUrl) || 0 : 0;
+      if (urlFreq >= 2) sharedAll++;
+
       switch (item.issue.type) {
         case 'duplicate':
           duplicate++;
@@ -261,19 +337,23 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     return {
       total: auditedProducts.length,
       allIssues: duplicate + watermark + offtopic + missing,
+      sharedAll,
       duplicate,
       watermark,
       offtopic,
       missing,
       good,
     };
-  }, [auditedProducts]);
+  }, [auditedProducts, urlFrequencyMap]);
 
   // Filtered view
   const filteredProducts = useMemo(() => {
-    return auditedProducts.filter((item) => {
+    const matched = auditedProducts.filter((item) => {
       if (selectedFilter === 'selected') {
         if (!preselectedSet.has(item.id)) return false;
+      } else if (selectedFilter === 'shared_all') {
+        const freq = item.currentImageUrl ? urlFrequencyMap.get(item.currentImageUrl) || 0 : 0;
+        if (freq < 2) return false;
       } else if (selectedFilter === 'all_issues') {
         if (item.issue.type === 'good') return false;
       } else if (selectedFilter !== item.issue.type) {
@@ -290,7 +370,16 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
 
       return true;
     });
-  }, [auditedProducts, selectedFilter, searchTerm, preselectedSet]);
+
+    if (selectedFilter === 'shared_all' || selectedFilter === 'duplicate') {
+      return [...matched].sort((a, b) => {
+        const fa = a.currentImageUrl ? urlFrequencyMap.get(a.currentImageUrl) || 0 : 0;
+        const fb = b.currentImageUrl ? urlFrequencyMap.get(b.currentImageUrl) || 0 : 0;
+        return fb - fa;
+      });
+    }
+    return matched;
+  }, [auditedProducts, selectedFilter, searchTerm, preselectedSet, urlFrequencyMap]);
 
   const handleConnectGoogleAdmin = async (): Promise<boolean> => {
     setIsSigningInGoogle(true);
@@ -298,8 +387,10 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     try {
       await signInWithGoogle();
       const email = auth.currentUser?.email || null;
+      const emailVerified = Boolean(auth.currentUser?.emailVerified);
       setFirebaseAdminEmail(email);
-      if (!email || !FIRESTORE_ADMIN_EMAILS.includes(email.toLowerCase())) {
+      setFirebaseEmailVerified(emailVerified);
+      if (!email || !emailVerified || !FIRESTORE_ADMIN_EMAILS.includes(email.toLowerCase())) {
         setAnalysisError(
           `Ви увійшли як ${email || 'гість'}, але для запису в Firestore потрібен Google-акаунт адміністратора (${FIRESTORE_ADMIN_EMAILS[0]}).`
         );
@@ -315,50 +406,47 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     }
   };
 
-  // Build a Firestore-rule-compliant update payload for a product
+  // Build a Firestore-rule-compliant update payload for a product.
+  // Always writes clean name/price/type/brand/category so raw legacy Firestore nulls or string prices
+  // masked client-side by normalizeDoc never fail firestore.rules isValidProduct() checks.
   const buildSafePhotoUpdatePayload = (
     prod: any,
-    item: { id: string; imageUrl: string; markApproved?: boolean },
+    item: { id: string; imageUrl: string; markApproved?: boolean; markManual?: boolean },
     nowIso: string
   ) => {
+    const rawName = typeof prod?.name === 'string' ? prod.name.trim() : '';
+    const safeName = (rawName || `Товар ${String(item.id).slice(0, 40)}`).slice(0, 195);
+    const numPrice = Number(prod?.price);
+    const safePrice = Number.isFinite(numPrice) && numPrice >= 0 ? numPrice : 0;
+    const safeType = prod?.type === 'plumbing' ? 'plumbing' : 'auto';
+    const safeBrand = typeof prod?.brand === 'string' ? prod.brand.trim().slice(0, 95) : '';
+    const safeCategory = typeof prod?.category === 'string' ? prod.category.trim().slice(0, 95) : '';
+
+    const cleanImageList = splitProductImageUrls(item.imageUrl);
     const payload: Record<string, any> = {
       image: item.imageUrl,
       image_url: item.imageUrl,
+      images: cleanImageList,
+      name: safeName,
+      price: safePrice,
+      type: safeType,
+      brand: safeBrand,
+      category: safeCategory,
       updated_at: serverTimestamp(),
     };
 
     let specsJson: string | undefined;
-    if (item.markApproved !== false) {
+    if (item.markApproved !== false || item.markManual) {
       const specsObj = parseSpecsObject(prod?.specs);
-      specsObj.photoApproved = true;
-      specsObj.photoApprovedAt = nowIso;
+      if (item.markApproved !== false) {
+        specsObj.photoApproved = true;
+        specsObj.photoApprovedAt = nowIso;
+      }
+      if (item.markManual) {
+        specsObj.photoManual = true;
+      }
       specsJson = JSON.stringify(specsObj);
       payload.specs = specsJson;
-    }
-
-    if (prod) {
-      if (typeof prod.name !== 'string' || prod.name.trim().length === 0) {
-        payload.name = `Товар ${String(item.id).slice(0, 40)}`;
-      } else if (prod.name.length >= 200) {
-        payload.name = prod.name.slice(0, 195);
-      }
-
-      const numPrice = Number(prod.price);
-      if (typeof prod.price !== 'number' || Number.isNaN(numPrice) || numPrice < 0) {
-        payload.price = !Number.isNaN(numPrice) && numPrice >= 0 ? numPrice : 0;
-      }
-
-      if (prod.type !== 'auto' && prod.type !== 'plumbing') {
-        payload.type = 'auto';
-      }
-
-      if ('brand' in prod && (typeof prod.brand !== 'string' || prod.brand.length >= 100)) {
-        payload.brand = String(prod.brand ?? '').slice(0, 95);
-      }
-
-      if ('category' in prod && (typeof prod.category !== 'string' || prod.category.length >= 100)) {
-        payload.category = String(prod.category ?? '').slice(0, 95);
-      }
     }
 
     return { payload, specsJson };
@@ -366,8 +454,9 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
 
   // Core authenticated Firestore writer (updates safely in batches, isolates bad docs, supports stop & quota recovery)
   const persistPhotoUpdatesToFirestore = async (
-    updates: Array<{ id: string; imageUrl: string; markApproved?: boolean }>
-  ): Promise<{ savedCount: number; stopped: boolean; skippedCount: number }> => {
+    updates: Array<{ id: string; imageUrl: string; markApproved?: boolean; markManual?: boolean }>,
+    catalogSource: Product[] = effectiveProducts
+  ): Promise<{ savedCount: number; stopped: boolean; skippedCount: number; firstSkipReason?: string }> => {
     setAnalysisError(null);
     stopBatchRef.current = false;
 
@@ -381,15 +470,16 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     }
 
     const productById = new Map<string, any>();
-    effectiveProducts.forEach((p: any) => productById.set(String(p.id), p));
+    catalogSource.forEach((p: any) => productById.set(String(p.id), p));
 
     const BATCH_LIMIT = 100;
     let savedCount = 0;
     let skippedCount = 0;
+    let firstSkipReason: string | undefined;
     let stopped = false;
     let fatalError: string | null = null;
     const nowIso = new Date().toISOString();
-    const committedMap = new Map<string, { imageUrl: string; specsJson?: string }>();
+    const committedMap = new Map<string, { imageUrl: string; specsJson?: string; payload: Record<string, any> }>();
 
     for (let i = 0; i < updates.length; i += BATCH_LIMIT) {
       if (stopBatchRef.current) {
@@ -411,7 +501,11 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
       try {
         await batch.commit();
         for (const entry of pendingSlice) {
-          committedMap.set(entry.id, { imageUrl: entry.imageUrl, specsJson: entry.specsJson });
+          committedMap.set(entry.id, {
+            imageUrl: entry.imageUrl,
+            specsJson: entry.specsJson,
+            payload: entry.payload,
+          });
         }
         savedCount += pendingSlice.length;
       } catch (batchErr: any) {
@@ -429,7 +523,11 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           }
           try {
             await updateDoc(doc(db, 'products', entry.id), entry.payload);
-            committedMap.set(entry.id, { imageUrl: entry.imageUrl, specsJson: entry.specsJson });
+            committedMap.set(entry.id, {
+              imageUrl: entry.imageUrl,
+              specsJson: entry.specsJson,
+              payload: entry.payload,
+            });
             savedCount++;
           } catch (singleErr: any) {
             const singleMsg = String(singleErr?.code || singleErr?.message || '').toLowerCase();
@@ -437,6 +535,10 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
               fatalError = `Досягнуто ліміту записів Firestore (Quota). Встигли зберегти ${savedCount} з ${updates.length} товарів.`;
               break;
             }
+            if (!firstSkipReason) {
+              firstSkipReason = `${entry.id}: ${singleErr?.code || singleErr?.message || 'помилка запису'}`;
+            }
+            console.warn(`Skipped photo update for product ${entry.id}:`, singleErr);
             skippedCount++;
           }
         }
@@ -455,6 +557,11 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
               if (!patch) return p;
               return {
                 ...p,
+                name: patch.payload.name,
+                price: patch.payload.price,
+                type: patch.payload.type,
+                brand: patch.payload.brand,
+                category: patch.payload.category,
                 image: patch.imageUrl,
                 image_url: patch.imageUrl,
                 raw_image_url: patch.imageUrl,
@@ -464,10 +571,31 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           : prev
       );
 
+      setBrokenImages((prev) => {
+        if (prev.size === 0) return prev;
+        const next = new Set(prev);
+        committedMap.forEach((_, id) => next.delete(id));
+        return next;
+      });
+
+      const cachePatches = new Map<string, Record<string, any>>();
+      const propsProductById = new Map<string, Product>();
+      products.forEach((p) => propsProductById.set(String(p.id), p));
+
       const nextApproved = new Set(approvedSet);
       committedMap.forEach((patch, id) => {
         nextApproved.add(id);
-        const targetProd = products.find((p) => String(p.id) === id);
+        cachePatches.set(id, {
+          name: patch.payload.name,
+          price: patch.payload.price,
+          type: patch.payload.type,
+          brand: patch.payload.brand,
+          category: patch.payload.category,
+          image: patch.imageUrl,
+          image_url: patch.imageUrl,
+          ...(patch.specsJson ? { specs: patch.specsJson } : {}),
+        });
+        const targetProd = propsProductById.get(id);
         if (targetProd) {
           onProductUpdated({
             ...targetProd,
@@ -478,12 +606,13 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           } as any);
         }
       });
+
       setApprovedSet(nextApproved);
       try {
         localStorage.setItem('autoplumb_approved_photos', JSON.stringify(Array.from(nextApproved)));
       } catch {}
 
-      await invalidateProductsCache();
+      await patchCachedProducts(cachePatches);
       if (onBatchUpdated && committedMap.size > 5) {
         await onBatchUpdated();
       }
@@ -494,17 +623,19 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     }
 
     if (savedCount === 0 && skippedCount > 0) {
-      throw new Error('Не вдалося оновити вибрані товари в Firestore. Перевірте авторизацію адміна.');
+      throw new Error(
+        `Не вдалося оновити вибрані товари в Firestore (${firstSkipReason || 'перевірте авторизацію адміна'}).`
+      );
     }
 
-    return { savedCount, stopped, skippedCount };
+    return { savedCount, stopped, skippedCount, firstSkipReason };
   };
 
   // Save approved status to localStorage and Firestore
   const handleApprovePhoto = async (id: string, currentUrl: string) => {
     setAnalysisError(null);
     try {
-      await persistPhotoUpdatesToFirestore([{ id, imageUrl: currentUrl, markApproved: true }]);
+      await persistPhotoUpdatesToFirestore([{ id, imageUrl: currentUrl, markApproved: true, markManual: true }]);
       setAnalysisToast('Фото затверджено та збережено в базі даних.');
       setTimeout(() => setAnalysisToast(null), 4000);
     } catch (e: any) {
@@ -523,9 +654,10 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     });
 
     try {
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/ai/photos/analyze-item', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           id: item.id,
           name: item.name,
@@ -563,12 +695,218 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     if (!trimmed) return;
     setAnalysisError(null);
     try {
-      await persistPhotoUpdatesToFirestore([{ id, imageUrl: trimmed, markApproved: true }]);
+      await persistPhotoUpdatesToFirestore([{ id, imageUrl: trimmed, markApproved: true, markManual: true }]);
       setAnalysisToast('Нове фото збережено в Firestore!');
       setTimeout(() => setAnalysisToast(null), 4000);
     } catch (e: any) {
       console.error('Failed to apply image:', e);
       setAnalysisError(e?.message || 'Не вдалося зберегти нове фото в Firestore.');
+    }
+  };
+
+  // Search unique real product photos on the web for a single SKU (excluding URLs already used across catalog)
+  const handleFindWebPhotosForItem = async (item: ProductPhotoAuditResult) => {
+    setSearchingWebId(item.id);
+    setAiErrorByProduct((prev) => {
+      const next = { ...prev };
+      delete next[item.id];
+      return next;
+    });
+    try {
+      const authHeaders = await getAdminAuthHeaders();
+      const excludeUrls = Array.from(urlFrequencyMap.keys()).filter((u) => /^https?:\/\//i.test(u));
+      const resp = await fetch('/api/ai/photos/find-web', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        body: JSON.stringify({
+          name: item.name,
+          article: item.article,
+          brand: item.brand,
+          category: item.category,
+          type: item.type,
+          excludeUrls: excludeUrls.slice(0, 2000),
+          limit: 6,
+          multiStrategy: true,
+          useAiQueryFallback: true,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data?.error || `Помилка пошуку (${resp.status})`);
+      }
+      const candidates: WebPhotoCandidate[] = Array.isArray(data.candidates) ? data.candidates : [];
+      setWebCandidatesByProduct((prev) => ({ ...prev, [item.id]: candidates }));
+      if (candidates.length === 0) {
+        setAiErrorByProduct((prev) => ({
+          ...prev,
+          [item.id]: 'Унікальних чистих фото за назвою не знайдено. Спробуйте «Знайти в Google» або завантажити файл.',
+        }));
+      }
+    } catch (err: any) {
+      setAiErrorByProduct((prev) => ({
+        ...prev,
+        [item.id]: err?.message || 'Не вдалося знайти реальні фото в мережі.',
+      }));
+    } finally {
+      setSearchingWebId(null);
+    }
+  };
+
+  // Import a selected web photo candidate into Firebase Storage and save to Firestore
+  const handlePickWebCandidateForItem = async (itemId: string, candidate: WebPhotoCandidate) => {
+    const key = `${itemId}::${candidate.url}`;
+    setImportingWebKey(key);
+    setAnalysisError(null);
+    try {
+      const authHeaders = await getAdminAuthHeaders();
+      const uploaded = await importWebImageToStorage(candidate.url, itemId, authHeaders, undefined, {
+        thumbUrl: candidate.thumbUrl,
+      });
+      await persistPhotoUpdatesToFirestore([
+        { id: itemId, imageUrl: uploaded.url, markApproved: true, markManual: true },
+      ]);
+      setWebCandidatesByProduct((prev) => {
+        const next = { ...prev };
+        delete next[itemId];
+        return next;
+      });
+      setAnalysisToast('Унікальне фото завантажено в Storage та збережено в базі!');
+      setTimeout(() => setAnalysisToast(null), 5000);
+    } catch (err: any) {
+      setAiErrorByProduct((prev) => ({
+        ...prev,
+        [itemId]: err?.message || 'Не вдалося імпортувати це фото. Оберіть інший варіант.',
+      }));
+    } finally {
+      setImportingWebKey(null);
+    }
+  };
+
+  // Batch Unique Web Photo Importer: replaces selected (or top 20 shared duplicate) products with unique real web photos in Firebase Storage
+  const handleBatchUniqueWebPhotos = async (maxBatchSize = 20) => {
+    if (isBatchWebImporting || isAutoFixingAll || isApplyingBatch) return;
+    setAnalysisError(null);
+    setAnalysisToast(null);
+
+    if (!hasFirestoreWriteAuth) {
+      const ok = await handleConnectGoogleAdmin();
+      if (!ok) return;
+    }
+
+    const auditedById = new Map<string, ProductPhotoAuditResult>();
+    auditedProducts.forEach((p) => auditedById.set(p.id, p));
+
+    let targets: ProductPhotoAuditResult[] = [];
+    if (selectedProductIds.length > 0) {
+      targets = selectedProductIds
+        .map((id) => auditedById.get(id))
+        .filter((x): x is ProductPhotoAuditResult => Boolean(x))
+        .slice(0, maxBatchSize);
+    } else {
+      // Pick the most duplicated items currently sharing photos across the catalog
+      targets = [...auditedProducts]
+        .filter((item) => {
+          const freq = item.currentImageUrl ? urlFrequencyMap.get(item.currentImageUrl) || 0 : 0;
+          return freq >= 2 || item.issue.type !== 'good';
+        })
+        .sort((a, b) => {
+          const fa = a.currentImageUrl ? urlFrequencyMap.get(a.currentImageUrl) || 0 : 0;
+          const fb = b.currentImageUrl ? urlFrequencyMap.get(b.currentImageUrl) || 0 : 0;
+          return fb - fa;
+        })
+        .slice(0, maxBatchSize);
+    }
+
+    if (targets.length === 0) {
+      setAnalysisToast('Усі фото вже унікальні!');
+      return;
+    }
+
+    stopBatchRef.current = false;
+    setIsBatchWebImporting(true);
+    setBatchProgress(2);
+    setBatchStatusText(`Пошук унікальних реальних фото для ${targets.length} товарів...`);
+
+    const usedUrls = new Set<string>(
+      Array.from(urlFrequencyMap.keys())
+        .filter((u) => /^https?:\/\//i.test(u))
+        .map((u) => u.replace(/#.*$/, '').toLowerCase())
+    );
+    const usedHashes = new Set<string>();
+    let savedTotal = 0;
+    let failedTotal = 0;
+
+    try {
+      const authHeaders = await getAdminAuthHeaders();
+
+      for (let i = 0; i < targets.length; i++) {
+        if (stopBatchRef.current) break;
+        const item = targets[i];
+        setBatchStatusText(`(${i + 1}/${targets.length}) Пошук фото: ${item.name.slice(0, 42)}...`);
+        setBatchProgress(Math.max(4, Math.round((i / targets.length) * 100)));
+
+        try {
+          const resp = await fetch('/api/ai/photos/find-web', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              name: item.name,
+              article: item.article,
+              brand: item.brand,
+              category: item.category,
+              type: item.type,
+              excludeUrls: Array.from(usedUrls).slice(0, 800),
+              limit: 6,
+            }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          const candidates: WebPhotoCandidate[] = Array.isArray(data.candidates) ? data.candidates : [];
+
+          let importedUrl: string | null = null;
+          for (const cand of candidates) {
+            if (stopBatchRef.current) break;
+            const normCand = cand.url.replace(/#.*$/, '').toLowerCase();
+            if (usedUrls.has(normCand)) continue;
+            try {
+              const uploaded = await importWebImageToStorage(cand.url, item.id, authHeaders, undefined, {
+                thumbUrl: cand.thumbUrl,
+              });
+              if (usedHashes.has(uploaded.hash)) continue;
+              usedUrls.add(normCand);
+              usedHashes.add(uploaded.hash);
+              importedUrl = uploaded.url;
+              break;
+            } catch {
+              // Try next candidate if source blocks download
+            }
+          }
+
+          if (importedUrl) {
+            await persistPhotoUpdatesToFirestore([
+              { id: item.id, imageUrl: importedUrl, markApproved: true, markManual: true },
+            ]);
+            savedTotal++;
+          } else {
+            failedTotal++;
+          }
+        } catch {
+          failedTotal++;
+        }
+      }
+
+      setBatchProgress(100);
+      setSelectedProductIds([]);
+      setAnalysisToast(
+        stopBatchRef.current
+          ? `Зупинено: збережено ${savedTotal} унікальних фото з мережі.`
+          : `Готово! Збережено ${savedTotal} унікальних реальних фото в Storage${failedTotal > 0 ? ` (${failedTotal} без відповідного фото)` : ''}.`
+      );
+      setTimeout(() => setAnalysisToast(null), 8000);
+    } catch (err: any) {
+      setAnalysisError(err?.message || 'Помилка пакетного завантаження унікальних фото.');
+    } finally {
+      setIsBatchWebImporting(false);
+      setBatchStatusText(null);
     }
   };
 
@@ -581,21 +919,48 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     setAnalysisError(null);
 
     try {
-      const updates: Array<{ id: string; imageUrl: string }> = [];
+      const auditedById = new Map<string, ProductPhotoAuditResult>();
+      auditedProducts.forEach((p) => auditedById.set(p.id, p));
 
+      const selectedItems: ProductPhotoAuditResult[] = [];
       for (const id of selectedProductIds) {
-        const item = auditedProducts.find((p) => p.id === id);
-        if (item && item.suggestedImageUrl) {
-          updates.push({ id: item.id, imageUrl: item.suggestedImageUrl });
+        const item = auditedById.get(id);
+        if (item) selectedItems.push(item);
+      }
+
+      const rotationMap = new Map(urlFrequencyMap);
+      for (const item of selectedItems) {
+        if (item.currentImageUrl) {
+          rotationMap.set(item.currentImageUrl, Math.max(0, (rotationMap.get(item.currentImageUrl) || 0) - 1));
+        }
+      }
+
+      const updates: Array<{ id: string; imageUrl: string; markApproved: boolean }> = [];
+      for (const item of selectedItems) {
+        const rotated = pickLeastUsedCuratedFallback(
+          item.name,
+          item.type,
+          item.category,
+          item.id,
+          rotationMap
+        );
+        const targetUrl = rotated || item.suggestedImageUrl || '';
+        if (targetUrl) {
+          updates.push({ id: item.id, imageUrl: targetUrl, markApproved: true });
         }
       }
 
       if (updates.length > 0) {
-        const { savedCount, stopped } = await persistPhotoUpdatesToFirestore(updates);
+        const { savedCount, stopped, skippedCount, firstSkipReason } =
+          await persistPhotoUpdatesToFirestore(updates);
+        const skipNote = skippedCount > 0 ? ` (${skippedCount} пропущено)` : '';
+        if (skippedCount > 0 && firstSkipReason) {
+          setAnalysisError(`Пропущено ${skippedCount} товарів: ${firstSkipReason}`);
+        }
         setAnalysisToast(
           stopped
-            ? `Зупинено: встигли оновити ${savedCount} вибраних товарів у Firestore.`
-            : `Оновлено ${savedCount} вибраних товарів у базі даних Firestore!`
+            ? `Зупинено: встигли оновити ${savedCount} вибраних товарів у Firestore${skipNote}.`
+            : `Оновлено ${savedCount} вибраних товарів у базі даних Firestore${skipNote}!`
         );
         setTimeout(() => setAnalysisToast(null), 6000);
       }
@@ -650,28 +1015,97 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   const handleAutoFixAllPhotos = async () => {
     setIsAutoFixingAll(true);
     setBatchProgress(0);
-    setBatchStatusText('Пошук проблемних фото у каталозі...');
+    setBatchStatusText('Завантаження повного каталогу та пошук проблемних фото...');
     setAnalysisToast(null);
     setAnalysisError(null);
 
     try {
-      const issuesToFix = auditedProducts.filter(
-        (item) => item.issue.type !== 'good' && item.suggestedImageUrl
+      const freshLoaded = await loadFullCatalog(true);
+      const catalogToProcess = freshLoaded.length > 0 ? freshLoaded : effectiveProducts;
+
+      const freqSource = new Map<string, number>();
+      catalogToProcess.forEach((p: any) => {
+        const raw = (p.raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+        const firstToken = splitProductImageUrls(raw)[0] || raw;
+        const url = normalizeImageUrl(firstToken);
+        if (url) freqSource.set(url, (freqSource.get(url) || 0) + 1);
+      });
+      const sugRot = new Map(freqSource);
+      const auditSource = catalogToProcess.map((p: any) =>
+        auditProductPhoto(
+          {
+            id: String(p.id),
+            name: p.name,
+            category: p.category,
+            brand: p.brand,
+            article: p.article,
+            type: p.type as any,
+            image_url: p.raw_image_url ?? p.image_url ?? p.image ?? '',
+            specs: p.specs,
+          },
+          freqSource,
+          approvedSet,
+          sugRot
+        )
       );
+
+      const catalogById = new Map<string, any>();
+      catalogToProcess.forEach((p: any) => catalogById.set(String(p.id), p));
+
+      const issuesToFix = auditSource.filter((item) => {
+        if (item.issue.type !== 'good' || brokenImages.has(item.id)) return true;
+        const prod = catalogById.get(item.id);
+        return prod ? extractDocumentPhotoArray(prod).hasInternalDuplicates : false;
+      });
 
       if (issuesToFix.length === 0) {
         setAnalysisToast('Каталог вже в ідеальному стані, всі фото чисті та відповідають товарам!');
         return;
       }
 
-      const updates = issuesToFix.map((item) => ({
-        id: item.id,
-        imageUrl: item.suggestedImageUrl!,
-        markApproved: true,
-      }));
+      const rotationMap = new Map(freqSource);
+      for (const item of issuesToFix) {
+        if (item.issue.type !== 'good' && item.currentImageUrl) {
+          rotationMap.set(item.currentImageUrl, Math.max(0, (rotationMap.get(item.currentImageUrl) || 0) - 1));
+        }
+      }
 
-      const { savedCount, stopped, skippedCount } = await persistPhotoUpdatesToFirestore(updates);
+      const updates = issuesToFix
+        .map((item) => {
+          const prod = catalogById.get(item.id);
+          const arrayInfo = prod ? extractDocumentPhotoArray(prod) : null;
+          const isOnlyInternalDup =
+            item.issue.type === 'good' && !brokenImages.has(item.id) && arrayInfo?.hasInternalDuplicates;
+          const imageUrl = isOnlyInternalDup
+            ? arrayInfo?.canonicalString || item.currentImageUrl
+            : pickLeastUsedCuratedFallback(item.name, item.type, item.category, item.id, rotationMap) ||
+              item.suggestedImageUrl ||
+              '';
+          return {
+            id: item.id,
+            imageUrl,
+            markApproved: true,
+            isNoOp: !isOnlyInternalDup && imageUrl === item.currentImageUrl,
+          };
+        })
+        .filter((u) => Boolean(u.imageUrl) && !u.isNoOp)
+        .map(({ id, imageUrl, markApproved }) => ({ id, imageUrl, markApproved }));
+
+      if (updates.length === 0) {
+        setAnalysisToast(
+          'Студійні фото вже збалансовані! Щоб замінити однакові категорійні фото на унікальні для кожної позиції, натисніть «Унікальні фото з мережі».'
+        );
+        return;
+      }
+
+      const { savedCount, stopped, skippedCount, firstSkipReason } = await persistPhotoUpdatesToFirestore(
+        updates,
+        catalogToProcess
+      );
       const skipNote = skippedCount > 0 ? ` (${skippedCount} пропущено)` : '';
+      if (skippedCount > 0 && firstSkipReason) {
+        setAnalysisError(`Частину товарів (${skippedCount}) пропущено через помилку: ${firstSkipReason}`);
+      }
       setAnalysisToast(
         stopped
           ? `Операцію зупинено. Встигли зберегти ${savedCount} фото${skipNote}.`
@@ -714,103 +1148,184 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
         </div>
       )}
 
-      {/* Studio Banner */}
-      <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-purple-900 text-white p-6 sm:p-8 rounded-3xl shadow-xl relative overflow-hidden">
-        <div className="absolute -right-10 -bottom-10 opacity-15 pointer-events-none">
-          <Wand2 size={240} />
-        </div>
-        <div className="relative z-10 space-y-4">
-          <div className="max-w-3xl space-y-3">
-            <div className="inline-flex items-center gap-2 bg-white/10 backdrop-blur-md px-3 py-1 rounded-full text-xs font-black uppercase tracking-wider text-blue-200">
-              <Sparkles size={14} className="text-amber-400 animate-pulse" />
-              <span>AI Автоматизація та Аудит Зображень</span>
-              {isLoadingFullCatalog && <span className="text-[10px] opacity-80">(оновлення каталогу...)</span>}
-            </div>
-            <h2 className="text-2xl sm:text-3xl font-black tracking-tight">
-              Очищення та Покращення Фотографій Товарів
-            </h2>
-            <p className="text-sm sm:text-base text-blue-100 font-medium leading-relaxed">
-              Система перевіряє всі {stats.total.toLocaleString('uk-UA')} товарів: виявляє дублі, водяні знаки
-              (prom.ua, olx тощо), фото цілих авто замість запчастин та картки без фото. Кнопка
-              «AI Аналіз» виконує візуальну перевірку через Gemini Vision.
-            </p>
-          </div>
-
-          {/* Action buttons inside the banner */}
-          <div className="pt-2 flex flex-wrap items-center gap-3">
+      {/* Clean Workspace Header & Mode Tabs */}
+      <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl px-4 sm:px-5 pt-4 pb-3 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-1 border-b sm:border-b-0 border-gray-100 dark:border-gray-800 pb-2 sm:pb-0 overflow-x-auto">
             <button
-              onClick={handleRunFullAnalysis}
-              disabled={isAnalyzingCatalog || isAutoFixingAll}
-              className="inline-flex items-center gap-2.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 active:scale-95 text-white font-extrabold px-6 py-3 rounded-2xl shadow-lg hover:shadow-orange-500/30 transition-all cursor-pointer text-sm sm:text-base disabled:opacity-60 disabled:cursor-not-allowed group"
+              type="button"
+              onClick={() => setStudioTab('autopilot')}
+              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                studioTab === 'autopilot'
+                  ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
             >
-              <RefreshCw
-                size={18}
-                className={isAnalyzingCatalog ? 'animate-spin' : 'group-hover:rotate-180 transition-transform duration-500'}
-              />
-              <span>{isAnalyzingCatalog ? 'Оновлення та аналіз...' : 'Аналіз каталогу'}</span>
+              Автопілот фото
             </button>
-
             <button
-              onClick={handleAutoFixAllPhotos}
-              disabled={isAutoFixingAll || isAnalyzingCatalog || isApplyingBatch}
-              className="inline-flex items-center gap-2 bg-white/15 hover:bg-white/25 active:scale-95 text-white font-bold px-5 py-3 rounded-2xl backdrop-blur-md border border-white/20 transition-all cursor-pointer text-sm sm:text-base disabled:opacity-60 disabled:cursor-not-allowed"
+              type="button"
+              onClick={() => setStudioTab('review')}
+              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                studioTab === 'review'
+                  ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
             >
-              <Wand2 size={18} className={isAutoFixingAll ? 'animate-spin text-amber-300' : 'text-amber-300'} />
-              <span>
-                {isAutoFixingAll
-                  ? `Виправляємо (${batchProgress}%)...`
-                  : `Авто-виправлення всіх (${stats.allIssues})`}
+              <span>На доопрацювання</span>
+              <span
+                className={`text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded-md ${
+                  studioTab === 'review'
+                    ? 'bg-white/20 text-white dark:bg-gray-900/15 dark:text-gray-900'
+                    : reviewQueueCount > 0
+                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                    : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'
+                }`}
+              >
+                {reviewQueueCount}
               </span>
             </button>
-
-            {(isAutoFixingAll || isApplyingBatch) && (
-              <button
-                onClick={() => {
-                  stopBatchRef.current = true;
-                  setBatchStatusText('Зупинка після поточного пакету...');
-                }}
-                className="inline-flex items-center gap-2 bg-rose-600 hover:bg-rose-700 text-white font-bold px-4 py-3 rounded-2xl shadow-lg transition-all cursor-pointer text-sm"
-              >
-                <StopCircle size={17} />
-                <span>Зупинити</span>
-              </button>
-            )}
-
-            {analysisToast && (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="inline-flex items-center gap-2 bg-emerald-500/25 border border-emerald-400/40 text-emerald-100 text-xs sm:text-sm font-semibold px-4 py-2.5 rounded-xl backdrop-blur-md shadow-md"
-              >
-                <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
-                <span>{analysisToast}</span>
-              </motion.div>
-            )}
+            <button
+              type="button"
+              onClick={() => setStudioTab('catalog')}
+              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                studioTab === 'catalog'
+                  ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+            >
+              Каталог і ручний підбір ({stats.total.toLocaleString('uk-UA')})
+            </button>
           </div>
 
-          {(isAutoFixingAll || isApplyingBatch) && batchStatusText && (
-            <div className="max-w-md space-y-1.5 pt-1">
-              <div className="flex justify-between text-xs font-bold text-blue-100">
-                <span>{batchStatusText}</span>
-                <span>{batchProgress}%</span>
-              </div>
-              <div className="w-full h-2 bg-white/15 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-amber-400 transition-all duration-300"
-                  style={{ width: `${Math.max(4, batchProgress)}%` }}
-                />
-              </div>
-            </div>
-          )}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={handleRunFullAnalysis}
+              disabled={isAnalyzingCatalog || isAutoFixingAll}
+              className="px-3 py-1.5 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={13} className={isAnalyzingCatalog || isLoadingFullCatalog ? 'animate-spin' : ''} />
+              <span>{isAnalyzingCatalog ? 'Синхронізація...' : 'Оновити каталог'}</span>
+            </button>
 
-          {analysisError && (
-            <div className="flex items-start gap-2 bg-rose-500/25 border border-rose-300/40 text-rose-100 text-xs sm:text-sm font-semibold px-4 py-3 rounded-xl">
-              <AlertCircle size={16} className="text-rose-300 shrink-0 mt-0.5" />
-              <span>{analysisError}</span>
-            </div>
-          )}
+            <button
+              type="button"
+              onClick={() => setIsPhotoMaintenanceOpen(true)}
+              disabled={isAutoFixingAll || isApplyingBatch || isBatchWebImporting}
+              className="px-3 py-1.5 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="Сканувати колекцію products на ідентичні фото-масиви та очистити посилання"
+            >
+              <GitMerge size={13} />
+              <span>Очистити дублі</span>
+            </button>
+          </div>
         </div>
+
+        {analysisToast && (
+          <div className="flex items-center gap-2 bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200 text-xs font-semibold px-3.5 py-2.5 rounded-xl">
+            <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />
+            <span>{analysisToast}</span>
+          </div>
+        )}
+
+        {analysisError && (
+          <div className="flex items-start gap-2 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200 text-xs font-semibold px-3.5 py-2.5 rounded-xl">
+            <AlertCircle size={15} className="text-rose-600 shrink-0 mt-0.5" />
+            <span>{analysisError}</span>
+          </div>
+        )}
       </div>
+
+      {/* Autopilot & Needs Review Panels (mounted continuously so switching between Автопілот <-> На доопрацювання preserves running session!) */}
+      <div className={studioTab === 'catalog' ? 'hidden' : 'block'}>
+        <AdminPhotoAutopilotPanel
+          products={effectiveProducts}
+          activeView={studioTab === 'review' ? 'review' : 'autopilot'}
+          hasFirestoreWriteAuth={hasFirestoreWriteAuth}
+          onConnectGoogleAdmin={handleConnectGoogleAdmin}
+          onProductsPatchedLocally={handleProductsPatchedLocally}
+          onNotify={(msg) => {
+            setAnalysisToast(msg);
+            setTimeout(() => setAnalysisToast(null), 7000);
+          }}
+          onError={(err) => setAnalysisError(err)}
+          onReviewCountChange={setReviewQueueCount}
+        />
+      </div>
+
+      {/* Catalog & Manual Audit View */}
+      {studioTab === 'catalog' && (
+        <div className="space-y-5">
+          {/* Compact Catalog Batch Actions Bar */}
+          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-gray-900 dark:text-white">
+                  Аудит та ручний підбір по каталогу
+                </h2>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Точковий перегляд {stats.total.toLocaleString('uk-UA')} товарів, пошук реальних фото по конкретній позиції або AI Vision аналіз.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleBatchUniqueWebPhotos(20)}
+                  disabled={isBatchWebImporting || isAutoFixingAll || isApplyingBatch || isAnalyzingCatalog || stats.sharedAll === 0}
+                  className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold px-3.5 py-2 rounded-xl transition-colors cursor-pointer text-xs disabled:opacity-50"
+                >
+                  <Globe size={14} className={isBatchWebImporting ? 'animate-spin' : ''} />
+                  <span>
+                    {isBatchWebImporting
+                      ? `Унікальні фото (${batchProgress}%)...`
+                      : 'Швидко 20 дублів з мережі'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={handleAutoFixAllPhotos}
+                  disabled={isAutoFixingAll || isAnalyzingCatalog || isApplyingBatch || isBatchWebImporting}
+                  className="inline-flex items-center gap-1.5 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 font-semibold px-3.5 py-2 rounded-xl transition-colors cursor-pointer text-xs disabled:opacity-50"
+                >
+                  <Wand2 size={14} className={isAutoFixingAll ? 'animate-spin' : ''} />
+                  <span>
+                    {isAutoFixingAll
+                      ? `Виправляємо (${batchProgress}%)...`
+                      : `Студійний баланс (${stats.allIssues})`}
+                  </span>
+                </button>
+
+                {(isAutoFixingAll || isApplyingBatch || isBatchWebImporting) && (
+                  <button
+                    onClick={() => {
+                      stopBatchRef.current = true;
+                      setBatchStatusText('Зупинка після поточного кроку...');
+                    }}
+                    className="inline-flex items-center gap-1.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold px-3 py-2 rounded-xl transition-colors cursor-pointer text-xs"
+                  >
+                    <StopCircle size={14} />
+                    <span>Зупинити</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {(isAutoFixingAll || isApplyingBatch || isBatchWebImporting) && batchStatusText && (
+              <div className="space-y-1.5 pt-1">
+                <div className="flex justify-between text-xs font-medium text-gray-600 dark:text-gray-300">
+                  <span>{batchStatusText}</span>
+                  <span className="tabular-nums">{batchProgress}%</span>
+                </div>
+                <div className="w-full h-2 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-blue-600 transition-all duration-300"
+                    style={{ width: `${Math.max(4, batchProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
 
       {/* Preselected from Products Banner */}
       {preselectedSet.size > 0 && (
@@ -843,7 +1358,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
       )}
 
       {/* Diagnostics Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
         <button
           onClick={() => setSelectedFilter('all_issues')}
           className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
@@ -861,6 +1376,22 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
         </button>
 
         <button
+          onClick={() => setSelectedFilter('shared_all')}
+          className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+            selectedFilter === 'shared_all'
+              ? 'bg-fuchsia-500/10 border-fuchsia-500 shadow-md ring-2 ring-fuchsia-500/20'
+              : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:border-fuchsia-300'
+          }`}
+        >
+          <div className="text-xs font-bold text-gray-500 dark:text-gray-400 flex items-center justify-between">
+            <span>Однакові фото</span>
+            <Globe size={14} className="text-fuchsia-500" />
+          </div>
+          <div className="text-2xl font-black text-fuchsia-600 mt-1">{stats.sharedAll}</div>
+          <div className="text-[10px] text-gray-400 font-semibold mt-0.5">Спільні в каталозі</div>
+        </button>
+
+        <button
           onClick={() => setSelectedFilter('duplicate')}
           className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
             selectedFilter === 'duplicate'
@@ -869,11 +1400,11 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           }`}
         >
           <div className="text-xs font-bold text-gray-500 dark:text-gray-400 flex items-center justify-between">
-            <span>Повторювані</span>
+            <span>Критичні дублі</span>
             <Copy size={14} className="text-orange-500" />
           </div>
           <div className="text-2xl font-black text-orange-600 mt-1">{stats.duplicate}</div>
-          <div className="text-[10px] text-gray-400 font-semibold mt-0.5">Зовнішні дублікати</div>
+          <div className="text-[10px] text-gray-400 font-semibold mt-0.5">Можна замінити одразу</div>
         </button>
 
         <button
@@ -969,18 +1500,32 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
             </button>
 
             {selectedProductIds.length > 0 && (
-              <button
-                onClick={handleBatchFixSelected}
-                disabled={isApplyingBatch || isAutoFixingAll}
-                className="px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-md shadow-blue-600/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
-              >
-                <Wand2 size={14} className={isApplyingBatch ? 'animate-spin' : ''} />
-                <span>
-                  {isApplyingBatch
-                    ? `Оновлення (${batchProgress}%)...`
-                    : `Замінити вибрані (${selectedProductIds.length}) на чисті фото`}
-                </span>
-              </button>
+              <>
+                <button
+                  onClick={() => handleBatchUniqueWebPhotos(Math.min(selectedProductIds.length, 30))}
+                  disabled={isBatchWebImporting || isApplyingBatch || isAutoFixingAll}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-emerald-600/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <Globe size={14} className={isBatchWebImporting ? 'animate-spin' : ''} />
+                  <span>
+                    {isBatchWebImporting
+                      ? `Пошук (${batchProgress}%)...`
+                      : `Унікальні з мережі (${Math.min(selectedProductIds.length, 30)})`}
+                  </span>
+                </button>
+                <button
+                  onClick={handleBatchFixSelected}
+                  disabled={isApplyingBatch || isAutoFixingAll || isBatchWebImporting}
+                  className="px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl text-xs font-black flex items-center gap-2 shadow-md shadow-blue-600/20 active:scale-95 transition-all cursor-pointer disabled:opacity-50"
+                >
+                  <Wand2 size={14} className={isApplyingBatch ? 'animate-spin' : ''} />
+                  <span>
+                    {isApplyingBatch
+                      ? `Оновлення (${batchProgress}%)...`
+                      : `Студійні фото (${selectedProductIds.length})`}
+                  </span>
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -1008,6 +1553,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           const aiError = aiErrorByProduct[item.id];
           const isCurrentAnalyzing = analyzingId === item.id;
           const isBroken = brokenImages.has(item.id);
+          const sharedCount = item.currentImageUrl ? urlFrequencyMap.get(item.currentImageUrl) || 0 : 0;
 
           return (
             <motion.div
@@ -1036,24 +1582,14 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
 
                 {/* Photo Preview & Issue Badge */}
                 <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-xl overflow-hidden bg-gray-100 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shrink-0 group">
-                  {item.currentImageUrl && !isBroken ? (
-                    <img
-                      src={item.currentImageUrl}
-                      alt={item.name}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                      onError={() => {
-                        setBrokenImages((prev) => new Set(prev).add(item.id));
-                      }}
-                    />
-                  ) : (
-                    <div className="w-full h-full flex flex-col items-center justify-center text-gray-400 p-2 text-center">
-                      <ImageIcon size={24} />
-                      <span className="text-[9px] font-bold mt-1">
-                        {isBroken ? 'Посилання бите' : 'Немає фото'}
-                      </span>
-                    </div>
-                  )}
+                  <StudioCardImage
+                    src={item.currentImageUrl}
+                    alt={item.name}
+                    isBroken={isBroken}
+                    onBroken={() => {
+                      setBrokenImages((prev) => new Set(prev).add(item.id));
+                    }}
+                  />
 
                   {/* Status Overlay Badge */}
                   <div className="absolute top-1.5 left-1.5 right-1.5">
@@ -1077,7 +1613,12 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                         <ImageIcon size={9} /> Без фото
                       </span>
                     )}
-                    {item.issue.type === 'good' && (
+                    {item.issue.type === 'good' && sharedCount >= 2 && (
+                      <span className="bg-fuchsia-600/95 text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-sm flex items-center gap-1 backdrop-blur-sm">
+                        <Copy size={9} /> {sharedCount}x однакове
+                      </span>
+                    )}
+                    {item.issue.type === 'good' && sharedCount < 2 && (
                       <span className="bg-emerald-600/95 text-white text-[9px] font-black px-1.5 py-0.5 rounded shadow-sm flex items-center gap-1 backdrop-blur-sm">
                         <Check size={9} /> Схвалено
                       </span>
@@ -1155,8 +1696,77 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                     </div>
                   )}
 
+                  {/* Inline Real Web Photo Picker Gallery */}
+                  {webCandidatesByProduct[item.id] && webCandidatesByProduct[item.id].length > 0 && (
+                    <div className="bg-emerald-50/70 dark:bg-emerald-950/25 border border-emerald-200 dark:border-emerald-800/50 p-2.5 rounded-xl space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-emerald-900 dark:text-emerald-200">
+                        <span className="flex items-center gap-1.5">
+                          <Globe size={12} className="text-emerald-600" />
+                          <span>Оберіть унікальне фото (збережеться у Firebase Storage):</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setWebCandidatesByProduct((prev) => {
+                              const next = { ...prev };
+                              delete next[item.id];
+                              return next;
+                            })
+                          }
+                          className="text-gray-400 hover:text-gray-700 cursor-pointer"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                        {webCandidatesByProduct[item.id].map((cand) => {
+                          const key = `${item.id}::${cand.url}`;
+                          const isImportingThis = importingWebKey === key;
+                          return (
+                            <button
+                              key={cand.url}
+                              type="button"
+                              disabled={Boolean(importingWebKey)}
+                              onClick={() => handlePickWebCandidateForItem(item.id, cand)}
+                              className="group relative aspect-square rounded-lg overflow-hidden bg-white border border-emerald-200 hover:border-blue-500 transition-all cursor-pointer disabled:opacity-60"
+                              title={`Імпортувати унікальне фото (${cand.domain})`}
+                            >
+                              <img
+                                src={cand.thumbUrl}
+                                alt={cand.title}
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-contain p-0.5 group-hover:scale-105 transition-transform"
+                              />
+                              {isImportingThis && (
+                                <div className="absolute inset-0 bg-blue-600/75 flex items-center justify-center text-white">
+                                  <Loader2 size={16} className="animate-spin" />
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Action Buttons Row */}
                   <div className="pt-2 flex flex-wrap items-center gap-2">
+                    {/* Unique Real Web Photo Finder */}
+                    <button
+                      type="button"
+                      onClick={() => handleFindWebPhotosForItem(item)}
+                      disabled={searchingWebId === item.id || Boolean(importingWebKey)}
+                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer disabled:opacity-60 shadow-xs"
+                      title="Знайти реальні унікальні фото цієї деталі в інтернеті та зберегти в Storage"
+                    >
+                      {searchingWebId === item.id ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <Globe size={12} />
+                      )}
+                      <span>{searchingWebId === item.id ? 'Пошук...' : 'Реальні фото'}</span>
+                    </button>
+
                     {/* Google Images clean link */}
                     <a
                       href={aiResult?.googleSearchUrl || item.googleSearchUrl}
@@ -1166,7 +1776,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                       title="Відкрити Google Картинки з фільтром на прозорий / білий фон"
                     >
                       <ExternalLink size={12} className="text-blue-500" />
-                      <span>Знайти в Google</span>
+                      <span>Google</span>
                     </a>
 
                     {/* AI Deep Analysis Button */}
@@ -1186,7 +1796,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                         className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
                       >
                         <Wand2 size={12} className="text-emerald-600" />
-                        <span>Встановити чисте фото</span>
+                        <span>Студійне фото</span>
                       </button>
                     )}
 
@@ -1210,7 +1820,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                       }}
                       className="text-[11px] text-blue-600 hover:text-blue-700 font-bold px-2 py-1 hover:underline cursor-pointer"
                     >
-                      Вставити URL
+                      URL / Файл
                     </button>
                   </div>
 
@@ -1226,25 +1836,35 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                           className="flex-1 px-3 py-1.5 bg-gray-50 dark:bg-gray-900 border border-gray-300 dark:border-gray-700 rounded-lg text-xs font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/20"
                         />
                         <label
-                          className="px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 font-bold rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer shrink-0"
-                          title="Завантажити фото з телефону або комп'ютера"
+                          className={`px-2.5 py-1.5 bg-gray-100 hover:bg-gray-200 dark:bg-gray-700 text-gray-700 dark:text-gray-200 font-bold rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                            uploadingItemId === item.id ? 'opacity-60 pointer-events-none' : ''
+                          }`}
+                          title="Завантажити фото у Firebase Storage або стиснути для бази"
                         >
-                          <Upload size={12} />
-                          <span>Файл</span>
+                          {uploadingItemId === item.id ? (
+                            <Loader2 size={12} className="animate-spin text-blue-600" />
+                          ) : (
+                            <Upload size={12} />
+                          )}
+                          <span>{uploadingItemId === item.id ? 'Завантаження...' : 'Файл'}</span>
                           <input
                             type="file"
                             accept="image/*"
+                            disabled={uploadingItemId === item.id}
                             className="hidden"
                             onChange={async (e) => {
                               const file = e.target.files?.[0];
                               e.target.value = '';
                               if (!file) return;
+                              setUploadingItemId(item.id);
                               try {
-                                const dataUrl = await compressImageFileToDataUrl(file);
-                                await handleApplyNewPhoto(item.id, dataUrl);
+                                const res = await uploadProcessedProductImage(file, item.id);
+                                await handleApplyNewPhoto(item.id, res.url);
                                 setEditingImageProductId(null);
                               } catch (err: any) {
                                 setAnalysisError(err?.message || 'Помилка завантаження файлу');
+                              } finally {
+                                setUploadingItemId(null);
                               }
                             }}
                           />
@@ -1252,11 +1872,11 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                         <button
                           onClick={() => {
                             if (customImageUrlInput) {
-                              handleApplyNewPhoto(item.id, customImageUrlInput);
+                              handleApplyNewPhoto(item.id, normalizeImageUrl(customImageUrlInput));
                               setEditingImageProductId(null);
                             }
                           }}
-                          disabled={!customImageUrlInput}
+                          disabled={!customImageUrlInput || uploadingItemId === item.id}
                           className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-xs disabled:opacity-50 cursor-pointer shrink-0"
                         >
                           Зберегти
@@ -1294,6 +1914,20 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           </p>
         </div>
       )}
+        </div>
+      )}
+
+      <AdminPhotoMaintenanceModal
+        isOpen={isPhotoMaintenanceOpen}
+        onClose={() => setIsPhotoMaintenanceOpen(false)}
+        onCompleted={async () => {
+          await loadFullCatalog(true);
+          if (onBatchUpdated) {
+            await onBatchUpdated();
+          }
+          setAnalysisToast('Дублікати фото-масивів очищено та оновлено з Firestore.');
+        }}
+      />
     </div>
   );
 };

@@ -3,12 +3,16 @@ import {
   WATERMARK_DOMAINS as BASE_WATERMARK_DOMAINS,
   WHOLE_VEHICLE_PATTERNS as BASE_WHOLE_VEHICLE_PATTERNS,
   CURATED_CATEGORY_PHOTOS,
-  ALL_CURATED_PHOTO_URLS,
-  getCuratedFallback,
+  DEPRECATED_CLONE_LOCAL_PATHS,
+  getCandidateCuratedList,
+  isWatermarkedOrBadPhoto,
+  pickLeastUsedCuratedFallback,
   isSpecsPhotoApproved,
+  isSpecsPhotoManual,
   KNOWN_OFF_TOPIC_OR_BAD_URLS,
-  BROKEN_OR_PLACEHOLDER_PATTERNS
+  BROKEN_OR_PLACEHOLDER_PATTERNS,
 } from './productImageService';
+import { normalizeImageUrl, splitProductImageUrls } from './photoStorageService';
 
 export interface PhotoIssue {
   type: 'duplicate' | 'watermark' | 'offtopic' | 'missing' | 'good';
@@ -34,17 +38,15 @@ export interface ProductPhotoAuditResult {
   isApproved?: boolean;
 }
 
-// Known domains that heavily watermark images or use promotional overlays
 export const WATERMARK_DOMAINS = BASE_WATERMARK_DOMAINS;
-
-// Domains/keywords where photos are typically whole vehicles or magazine articles rather than isolated spare parts
 export const WHOLE_VEHICLE_PATTERNS = BASE_WHOLE_VEHICLE_PATTERNS;
-
-// Clean product images map
 export const CLEAN_PRODUCT_IMAGES: Record<string, string[]> = CURATED_CATEGORY_PHOTOS;
 
+
 /**
- * Audit an individual product's photo and categorize its issue
+ * Audit an individual product's photo and categorize its issue.
+ * Always runs watermark, off-topic, broken, and semantic-mismatch checks BEFORE trusting
+ * legacy `photoApproved` flags so previously mis-approved bad photos are still caught.
  */
 export function auditProductPhoto(
   product: {
@@ -58,34 +60,19 @@ export function auditProductPhoto(
     specs?: string | null;
   },
   urlFrequencyMap: Map<string, number>,
-  approvedIds: Set<string>
+  approvedIds: Set<string>,
+  suggestionRotationMap?: Map<string, number>
 ): ProductPhotoAuditResult {
-  const currentImageUrl = (product.image_url || '').trim();
+  const rawField = (product.image_url || '').trim();
+  const firstToken = splitProductImageUrls(rawField)[0] || rawField;
+  const currentImageUrl = normalizeImageUrl(firstToken);
   const nameLower = (product.name || '').toLowerCase();
   const catLower = (product.category || '').toLowerCase();
   const isAuto = product.type === 'auto' || (!product.type && !catLower.includes('сантех'));
-  const isApproved = approvedIds.has(product.id) || isSpecsPhotoApproved(product.specs);
-
-  // If approved by admin, treat as good
-  if (isApproved && currentImageUrl) {
-    return {
-      id: product.id,
-      name: product.name,
-      category: product.category || '',
-      brand: product.brand || '',
-      article: product.article || '',
-      type: isAuto ? 'auto' : 'plumbing',
-      currentImageUrl,
-      isApproved: true,
-      issue: {
-        type: 'good',
-        severity: 'none',
-        label: 'Перевірено (Затверджено)',
-        description: 'Це фото було схвалено адміністратором та захищене від авто-заміни.',
-      },
-      googleSearchUrl: buildGoogleSearchUrl(product.name),
-    };
-  }
+  const typeStr: 'auto' | 'plumbing' = isAuto ? 'auto' : 'plumbing';
+  const isManual = isSpecsPhotoManual(product.specs);
+  const isApproved = approvedIds.has(product.id) || isSpecsPhotoApproved(product.specs) || isManual;
+  const rotationMap = suggestionRotationMap || new Map(urlFrequencyMap);
 
   // 1. Missing Image
   if (!currentImageUrl) {
@@ -95,7 +82,7 @@ export function auditProductPhoto(
       category: product.category || '',
       brand: product.brand || '',
       article: product.article || '',
-      type: isAuto ? 'auto' : 'plumbing',
+      type: typeStr,
       currentImageUrl: '',
       issue: {
         type: 'missing',
@@ -103,19 +90,55 @@ export function auditProductPhoto(
         label: 'Фото відсутнє',
         description: 'У товару взагалі немає фотографії.',
       },
-      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id),
+      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap),
       googleSearchUrl: buildGoogleSearchUrl(product.name),
     };
   }
 
   const lowerUrl = currentImageUrl.toLowerCase();
 
-  // 2. Full Vehicle / Off-topic / Broken Photo Check
-  const isSparePart = /(?:карбюратор|колодк|накладк|патрубок|підшипник|клапан|котушк|свічк|амортизатор|стартер|генератор|фільтр|вкладиш|насос|захист картера|реле|радіатор|змішувач|кран|лійка|сифон|бачок)/i.test(nameLower);
+  // 2. Watermark / Marketplace Check (runs even if previously marked approved)
+  const hasWatermarkDomain = WATERMARK_DOMAINS.some((d) => lowerUrl.includes(d));
+  const hasWatermarkKeyword = /watermark|wm_|logo_overlay|olx-watermark/i.test(lowerUrl);
+
+  if (hasWatermarkDomain || hasWatermarkKeyword) {
+    const domainMatch = WATERMARK_DOMAINS.find((d) => lowerUrl.includes(d)) || 'маркетплейс';
+    return {
+      id: product.id,
+      name: product.name,
+      category: product.category || '',
+      brand: product.brand || '',
+      article: product.article || '',
+      type: typeStr,
+      currentImageUrl,
+      issue: {
+        type: 'watermark',
+        severity: 'medium',
+        label: `Можливий водяний знак (${domainMatch})`,
+        description: `Фото завантажене з постачальника або маркетплейсу (${domainMatch}), де часто присутні логотипи або водяні знаки.`,
+        detail: 'Рекомендовано замінити на чисте студійне фото без чужих написів.',
+      },
+      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap),
+      googleSearchUrl: buildGoogleSearchUrl(product.name),
+    };
+  }
+
+  // 3. Full Vehicle / Off-topic / Broken / Semantic Mismatch Check (runs even if legacy photoApproved=true)
+  const expectedCandidates = getCandidateCuratedList(product.name, typeStr, product.category || '');
+  const isDeprecatedLocalClone = DEPRECATED_CLONE_LOCAL_PATHS.has(currentImageUrl);
+  const isWrongLocalStudioAsset =
+    !isManual &&
+    currentImageUrl.startsWith('/images/') &&
+    expectedCandidates.length > 0 &&
+    !expectedCandidates.includes(currentImageUrl) &&
+    !isDeprecatedLocalClone;
+
   const isOffTopicUrl =
-    (isSparePart && WHOLE_VEHICLE_PATTERNS.some(p => lowerUrl.includes(p))) ||
-    KNOWN_OFF_TOPIC_OR_BAD_URLS.some(p => lowerUrl.includes(p)) ||
-    BROKEN_OR_PLACEHOLDER_PATTERNS.some(p => lowerUrl.includes(p));
+    WHOLE_VEHICLE_PATTERNS.some((p) => lowerUrl.includes(p)) ||
+    KNOWN_OFF_TOPIC_OR_BAD_URLS.some((p) => lowerUrl.includes(p)) ||
+    BROKEN_OR_PLACEHOLDER_PATTERNS.some((p) => lowerUrl.includes(p)) ||
+    isWatermarkedOrBadPhoto(currentImageUrl, product.name) ||
+    isWrongLocalStudioAsset;
 
   if (isOffTopicUrl) {
     return {
@@ -124,32 +147,61 @@ export function auditProductPhoto(
       category: product.category || '',
       brand: product.brand || '',
       article: product.article || '',
-      type: isAuto ? 'auto' : 'plumbing',
+      type: typeStr,
       currentImageUrl,
       issue: {
         type: 'offtopic',
         severity: 'high',
-        label: 'Не по темі або бите фото',
-        description: 'Поточне фото не відповідає самій деталі, є схемою або зламаним посиланням.',
-        detail: 'Рекомендовано замінити на ізольоване фото самої деталі.',
+        label: isWrongLocalStudioAsset ? 'Невідповідне фото деталі' : 'Не по темі або погане фото',
+        description: isWrongLocalStudioAsset
+          ? 'Поточне фото належить іншій категорії запчастин і не відповідає назві товару.'
+          : 'Поточне фото є зовнішнім стоком, схемою, застарілим або не відповідає самій деталі.',
+        detail: 'Замініть на нове чисте студійне фото точно по назві товару.',
       },
-      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id),
+      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap),
       googleSearchUrl: buildGoogleSearchUrl(product.name),
     };
   }
 
-  // 3. Duplicate Image Check (flag external / supplier duplicate photos shared across many products; skip curated library)
+  // 4. Duplicate Check
   const freq = urlFrequencyMap.get(currentImageUrl) || 1;
-  const isCleanCurated = currentImageUrl.startsWith('/images/') || ALL_CURATED_PHOTO_URLS.has(currentImageUrl);
+  const isLocalStudio = currentImageUrl.startsWith('/images/');
+  const isFirebaseStorage =
+    lowerUrl.includes('firebasestorage.googleapis.com') ||
+    lowerUrl.includes('firebasestorage.app') ||
+    lowerUrl.includes('storage.googleapis.com');
 
-  if (!isCleanCurated && freq > 3) {
+  // 4a. Legacy byte-identical `_179033...` local file clones
+  if (isDeprecatedLocalClone) {
     return {
       id: product.id,
       name: product.name,
       category: product.category || '',
       brand: product.brand || '',
       article: product.article || '',
-      type: isAuto ? 'auto' : 'plumbing',
+      type: typeStr,
+      currentImageUrl,
+      duplicateCount: freq,
+      issue: {
+        type: 'duplicate',
+        severity: 'medium',
+        label: 'Дубльований локальний файл',
+        description: 'Картка посилається на технічну копію старого файлу. Доступне оновлене студійне фото.',
+      },
+      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap),
+      googleSearchUrl: buildGoogleSearchUrl(product.name),
+    };
+  }
+
+  // 4b. External supplier/stock URLs shared across multiple products (not protected by legacy auto-approve!)
+  if (!isLocalStudio && !isFirebaseStorage && freq >= 2) {
+    return {
+      id: product.id,
+      name: product.name,
+      category: product.category || '',
+      brand: product.brand || '',
+      article: product.article || '',
+      type: typeStr,
       currentImageUrl,
       duplicateCount: freq,
       issue: {
@@ -159,51 +211,82 @@ export function auditProductPhoto(
         description: `Одне й те саме зовнішнє фото повторюється у ${freq} різних товарів каталогу.`,
         detail: 'Покупці бачать однакове зображення для різних деталей.',
       },
-      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id),
+      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap),
       googleSearchUrl: buildGoogleSearchUrl(product.name),
     };
   }
 
-  // 4. Watermark / Marketplace Check
-  const hasWatermarkDomain = WATERMARK_DOMAINS.some(d => currentImageUrl.toLowerCase().includes(d));
-  const hasWatermarkKeyword = /watermark|wm_|logo_overlay|olx-watermark/i.test(currentImageUrl);
-
-  if (hasWatermarkDomain || hasWatermarkKeyword) {
-    const domainMatch = WATERMARK_DOMAINS.find(d => currentImageUrl.toLowerCase().includes(d)) || 'маркетплейс';
+  // 4c. Firebase Storage URL reused across 3+ unrelated products (unless manually approved)
+  if (isFirebaseStorage && !isApproved && freq >= 3) {
     return {
       id: product.id,
       name: product.name,
       category: product.category || '',
       brand: product.brand || '',
       article: product.article || '',
-      type: isAuto ? 'auto' : 'plumbing',
+      type: typeStr,
       currentImageUrl,
+      duplicateCount: freq,
       issue: {
-        type: 'watermark',
+        type: 'duplicate',
         severity: 'medium',
-        label: `Можливий водяний знак (${domainMatch})`,
-        description: `Фото завантажене з постачальника або маркетплейсу (${domainMatch}), де часто присутні логотипи або водяні знаки.`,
-        detail: 'Краще замінити на чисте студійне фото без чужих написів.',
+        label: `Повторюване Storage-фото (${freq} шт)`,
+        description: `Один файл зі сховища використано у ${freq} товарів.`,
       },
-      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id),
+      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap),
       googleSearchUrl: buildGoogleSearchUrl(product.name),
     };
   }
 
-  // 5. Default: Good Quality Photo
+  // 4d. Auto-assigned local studio photo where an unused or less-used variant exists in the same subcategory
+  if (!isManual && isLocalStudio && expectedCandidates.length > 1 && freq >= 2) {
+    const candidateFreqs = expectedCandidates.map((u) => urlFrequencyMap.get(u) || 0);
+    const minFreq = Math.min(...candidateFreqs);
+
+    if (minFreq === 0 || freq - minFreq >= 2) {
+      const suggestion = findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap);
+      const suggestionFreq = urlFrequencyMap.get(suggestion) || 0;
+      if (suggestion && suggestion !== currentImageUrl && (minFreq === 0 || suggestionFreq < freq)) {
+        return {
+          id: product.id,
+          name: product.name,
+          category: product.category || '',
+          brand: product.brand || '',
+          article: product.article || '',
+          type: typeStr,
+          currentImageUrl,
+          duplicateCount: freq,
+          issue: {
+            type: 'duplicate',
+            severity: freq >= 5 ? 'medium' : 'low',
+            label: `Повторюване фото (${freq} шт · є інший варіант)`,
+            description: `Для цієї підкатегорії доступне інше студійне фото, яке використовується рідше (${suggestionFreq} шт замість ${freq}).`,
+            detail: 'Авто-виправлення рівномірно розподілить різні фото між сусідніми товарами.',
+          },
+          suggestedImageUrl: suggestion,
+          googleSearchUrl: buildGoogleSearchUrl(product.name),
+        };
+      }
+    }
+  }
+
+  // 5. Approved or Clean Quality Photo
   return {
     id: product.id,
     name: product.name,
     category: product.category || '',
     brand: product.brand || '',
     article: product.article || '',
-    type: isAuto ? 'auto' : 'plumbing',
+    type: typeStr,
     currentImageUrl,
+    isApproved,
     issue: {
       type: 'good',
       severity: 'none',
-      label: 'Якісне фото',
-      description: 'Унікальне фото, відсутні відомі ознаки дублювання чи водяних знаків.',
+      label: isApproved ? 'Перевірено (Затверджено)' : 'Якісне фото',
+      description: isApproved
+        ? 'Чисте фото, схвалене адміністратором та відповідає деталі.'
+        : 'Чисте фото, відсутні відомі ознаки дублювання, водяних знаків чи невідповідності.',
     },
     googleSearchUrl: buildGoogleSearchUrl(product.name),
   };
@@ -213,24 +296,23 @@ export function auditProductPhoto(
  * Builds a clean Google Images search URL with white background / product filters
  */
 export function buildGoogleSearchUrl(productName: string): string {
-  // Strip common technical suffixes like "Україна", "шт", packaging info for cleaner search
   const cleanSearchTerm = productName
     .replace(/\b(?:Україна|Росія|Польща|Китай|шт|к-т|уп|1шт|2шт|4шт|Республіка Корея)\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Query: item name + "ізольований білий фон" or "купити деталь"
   return `https://www.google.com/search?tbm=isch&tbs=ic:trans,itp:photo&q=${encodeURIComponent(cleanSearchTerm + ' запчастина')}`;
 }
 
 /**
- * Finds a matching curated image from the clean library based on product keywords and deterministic seed
+ * Finds a matching curated image from the clean library based on product keywords and non-duplicate rotation
  */
 export function findCuratedSuggestion(
   nameLower: string,
   isAuto: boolean,
   category: string = '',
-  id: string | number = ''
+  id: string | number = '',
+  usedFrequencyMap?: Map<string, number>
 ): string {
-  return getCuratedFallback(nameLower, isAuto ? 'auto' : 'plumbing', category, id);
+  return pickLeastUsedCuratedFallback(nameLower, isAuto ? 'auto' : 'plumbing', category, id, usedFrequencyMap);
 }

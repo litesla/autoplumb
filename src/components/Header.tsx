@@ -32,6 +32,7 @@ import { useAuth } from '../context/AuthContext';
 import { Product, getExpandedSearchTerms, getSearchKeywords } from '../lib/utils';
 import { supabase } from '../lib/supabaseClient';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
+import { BrandLogo } from './BrandLogo';
 
 const getFirstProductImage = (imgStr?: string, product?: any) => {
   if (product) return getSanitizedProductImage(product);
@@ -102,7 +103,7 @@ export const Header = forwardRef<
     if (p.startsWith('/blog')) return 'Блог';
     if (p.startsWith('/auth')) return 'Вхід';
     if (p.startsWith('/legal')) return 'Інформація';
-    return 'AutoPlumb';
+    return 'Autoplamb';
   };
 
   const handleMobileBack = () => {
@@ -325,18 +326,17 @@ export const Header = forwardRef<
             </div>
           ) : null}
 
-          {/* Clean Wordmark (always desktop; mobile only on home) */}
+          {/* Official Autoplamb Wordmark Logo (always desktop; mobile only on home) */}
           <Link
             to="/"
             onClick={() => {
               setSelectedCategory(null);
               setSearchQuery('');
             }}
-            className={`${isSubpage ? 'hidden md:block' : 'block'} shrink-0`}
+            aria-label="Autoplamb — На головну"
+            className={`${isSubpage ? 'hidden md:inline-flex' : 'inline-flex'} items-center shrink-0`}
           >
-            <span className="text-lg sm:text-xl font-display font-extrabold text-slate-900 dark:text-white tracking-tight">
-              AutoPlumb
-            </span>
+            <BrandLogo variant="full" imgClassName="h-[22px] sm:h-[26px] md:h-[28px] w-auto" />
           </Link>
 
           {/* Desktop Department Switch */}
@@ -828,7 +828,7 @@ export const Header = forwardRef<
                 className="fixed left-0 top-0 h-full w-full max-w-[310px] bg-white dark:bg-[#181b22] shadow-2xl z-[150] md:hidden flex flex-col"
               >
                 <div className="px-4 h-14 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
-                  <span className="text-lg font-display font-extrabold text-slate-900 dark:text-white">AutoPlumb</span>
+                  <BrandLogo variant="full" imgClassName="h-[22px] w-auto" />
                   <button
                     type="button"
                     onClick={() => setIsMobileMenuOpen(false)}
