@@ -10,8 +10,8 @@
     <title>Autoplamb — автозапчастини МТЗ/ЮМЗ та сантехніка у Сквирі</title>
     <meta name="description" content="Autoplamb — магазин автозапчастин для авто й тракторів МТЗ та ЮМЗ, сантехніки у Сквирі, Київська область. Доставка Новою Поштою по Україні, оплата при отриманні." />
     <meta name="robots" content="index, follow" />
-    <link rel="icon" type="image/png" sizes="512x512" href="https://autoplamb.netlify.app/images/autoplamb-icon.png" />
-    <link rel="apple-touch-icon" href="/images/autoplamb-icon.png" />
+    <link rel="icon" type="image/png" sizes="512x512" href="/images/autoplamb-icon.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="/images/apple-touch-icon.png" />
 
     <!-- OpenGraph -->
     <meta property="og:type" content="website" />
@@ -20,14 +20,14 @@
     <meta property="og:url" content="https://autoplamb.netlify.app/" />
     <meta property="og:title" content="Autoplamb — автозапчастини МТЗ/ЮМЗ та сантехніка у Сквирі" />
     <meta property="og:description" content="Autoplamb — магазин автозапчастин для авто й тракторів МТЗ та ЮМЗ, сантехніки у Сквирі, Київська область. Доставка Новою Поштою по Україні, оплата при отриманні." />
-    <meta property="og:image" content="https://autoplamb.netlify.app/assets/aistudio/00842f34-5fb0-4d48-8990-67cecf1c234a_8cef952e.png" />
+    <meta property="og:image" content="https://autoplamb.netlify.app/images/autoplamb-icon.png" />
     <meta property="og:image:alt" content="Autoplamb — магазин автозапчастин та сантехніки" />
 
     <!-- Twitter -->
-    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:card" content="summary" />
     <meta name="twitter:title" content="Autoplamb — автозапчастини МТЗ/ЮМЗ та сантехніка у Сквирі" />
     <meta name="twitter:description" content="Autoplamb — магазин автозапчастин для авто й тракторів МТЗ та ЮМЗ, сантехніки у Сквирі, Київська область. Доставка Новою Поштою по Україні, оплата при отриманні." />
-    <meta name="twitter:image" content="https://autoplamb.netlify.app/assets/aistudio/00842f34-5fb0-4d48-8990-67cecf1c234a_8cef952e.png" />
+    <meta name="twitter:image" content="https://autoplamb.netlify.app/images/autoplamb-icon.png" />
 
     <script type="application/ld+json">
       {
@@ -70,7 +70,13 @@
             },
             "@id": "https://autoplamb.netlify.app/#store",
             "url": "https://autoplamb.netlify.app/",
-            "logo": "https://autoplamb.netlify.app/images/autoplamb-icon.png",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://autoplamb.netlify.app/images/autoplamb-icon.png",
+              "width": 512,
+              "height": 512
+            },
+            "image": "https://autoplamb.netlify.app/images/autoplamb-icon.png",
             "address": {
               "@type": "PostalAddress",
               "addressLocality": "Сквира",

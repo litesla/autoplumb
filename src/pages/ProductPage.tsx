@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { Product } from '../lib/utils';
-import { getSanitizedProductGallery, getCuratedFallback } from '../services/productImageService';
+import { getSanitizedProductGallery, getCuratedFallback, isSpecsPhotoApproved, isSpecsPhotoManual } from '../services/productImageService';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { ShoppingCart, ChevronLeft, ChevronRight, ArrowLeft, Package, ShieldCheck, Truck, Check, Heart } from 'lucide-react';
@@ -10,7 +10,7 @@ import { motion } from 'motion/react';
 import { ProductCard } from '../components/ProductCard';
 import { ProductReviews } from '../components/ProductReviews';
 import { triggerHaptic } from '../lib/telegram';
-import { updatePageMeta } from '../lib/seo';
+import { updatePageMeta, setProductStructuredData } from '../lib/seo';
 
 const ProductPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -30,6 +30,7 @@ const ProductPage: React.FC = () => {
     setLoading(true);
     setProduct(null);
     setProductError(null);
+    let cancelled = false;
     const fetchProduct = async () => {
       if (!id) return;
       try {
@@ -40,26 +41,17 @@ const ProductPage: React.FC = () => {
           .single();
 
         if (error && error.code !== 'PGRST116') throw error;
+        if (cancelled) return;
         if (data) {
           const productData = { ...data, image: data.image_url || data.image } as Product;
           setProduct(productData);
-          const cleanDesc = (productData.description || '').replace(/\s+/g, ' ').trim();
-          const metaDesc = cleanDesc
-            ? `${productData.name} — ${productData.price} ₴. ${cleanDesc.slice(0, 115)}`
-            : `Купити ${productData.name} за ціною ${productData.price} ₴ в магазині Autoplamb. Доставка Новою Поштою по Україні, оплата при отриманні.`;
-          updatePageMeta({
-            title: `${productData.name} — купити в Autoplamb`,
-            description: metaDesc,
-            ogType: 'product',
-            ogImage: getSanitizedProductGallery(productData)[0] || getCuratedFallback(productData.name, productData.type, productData.category, productData.id),
-          });
           fetchRecommended(productData.category, data.id);
         }
       } catch (error) {
         console.error('Error fetching product:', error);
-        setProductError('Не вдалося перевірити актуальні дані товару. Спробуйте пізніше.');
+        if (!cancelled) setProductError('Не вдалося перевірити актуальні дані товару. Спробуйте пізніше.');
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     };
 
@@ -73,7 +65,7 @@ const ProductPage: React.FC = () => {
           .order('created_at', { ascending: false })
           .limit(12);
 
-        if (data) {
+        if (data && !cancelled) {
           const productsData = data.map(doc => ({ ...doc, image: doc.image_url || doc.image } as Product));
           setRecommendedProducts(productsData);
         }
@@ -84,7 +76,25 @@ const ProductPage: React.FC = () => {
 
     fetchProduct();
     window.scrollTo(0, 0);
+    return () => { cancelled = true; };
   }, [id]);
+
+  useEffect(() => {
+    if (!product || String(product.id) !== id) return;
+    const cleanDesc = (product.description || '').replace(/\s+/g, ' ').trim();
+    const metaDesc = cleanDesc
+      ? `${product.name} — ${product.price} ₴. ${cleanDesc.slice(0, 115)}`
+      : `Купити ${product.name} за ціною ${product.price} ₴ в магазині Autoplamb. Доставка Новою Поштою по Україні, оплата при отриманні.`;
+    // Do not advertise generic category fallback pictures as actual product photos.
+    const gallery = getSanitizedProductGallery(product);
+    const rawImages = (product.image || product.image_url || '').split(/,(?=\s*(?:https?:|data:|\/))/i).map(url => url.trim());
+    const image = (isSpecsPhotoApproved(product.specs) || isSpecsPhotoManual(product.specs))
+      ? gallery.find(url => rawImages.includes(url)) : undefined;
+    const canonicalPath = `/product/${encodeURIComponent(String(product.id))}`;
+    updatePageMeta({ title: `${product.name} — купити в Autoplamb`, description: metaDesc, canonicalPath, ogType: 'product', ogImage: image });
+    setProductStructuredData({ ...product, image });
+    return () => setProductStructuredData();
+  }, [id, product]);
 
   if (loading) {
     return (
@@ -280,9 +290,11 @@ const ProductPage: React.FC = () => {
                 </h1>
 
                 <div className="flex items-center gap-2.5 text-xs font-medium text-slate-500 dark:text-zinc-400">
-                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold">
-                    <Check size={13} strokeWidth={2.5} />
-                    <span>В наявності</span>
+                  <span className={`inline-flex items-center gap-1 font-bold ${typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-zinc-400'}`}>
+                    {typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock > 0 && <Check size={13} strokeWidth={2.5} />}
+                    <span>{typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock >= 0
+                      ? product.stock > 0 ? 'В наявності' : 'Немає в наявності'
+                      : 'Наявність уточнюйте'}</span>
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono text-[11px]">Арт. {product.article || `AP-${product.id}`}</span>
