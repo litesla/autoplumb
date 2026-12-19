@@ -274,9 +274,10 @@ const AppContent = () => {
                     <BrandLogo variant="full" surface="dark" imgClassName="h-6 sm:h-[26px] w-auto" />
                   </Link>
                   <p className="text-xs text-zinc-400 leading-relaxed max-w-sm">
-                    Інтернет-магазин автозапчастин, комплектуючих МТЗ/ЮМЗ та сантехніки з доставкою по Україні.
+                    Магазин автозапчастин, комплектуючих МТЗ/ЮМЗ та сантехніки у Сквирі. Доставка по Україні.
                   </p>
                   <div className="space-y-1.5 pt-1 text-xs">
+                    <p className="text-zinc-400">Сквира, Київська область, Україна</p>
                     <div className="flex items-center gap-2">
                       <span className="text-zinc-400">Гаряча лінія:</span>
                       <a href="tel:+380689180637" className="font-bold text-white hover:text-blue-400 transition-colors tabular-nums">

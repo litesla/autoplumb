@@ -7,9 +7,9 @@ export interface PageMetaOptions {
   noindex?: boolean;
 }
 
-const DEFAULT_TITLE = 'Autoplamb — Автозапчастини МТЗ/ЮМЗ та Сантехніка';
+const DEFAULT_TITLE = 'Autoplamb — автозапчастини МТЗ/ЮМЗ та сантехніка у Сквирі';
 const DEFAULT_DESCRIPTION =
-  'Інтернет-магазин автозапчастин для авто, тракторів МТЗ і ЮМЗ та сучасної сантехніки в Україні. Доставка Новою Поштою, оплата при отриманні, гарантія якості.';
+  'Autoplamb — магазин автозапчастин для авто й тракторів МТЗ та ЮМЗ, сантехніки у Сквирі, Київська область. Доставка Новою Поштою по Україні, оплата при отриманні.';
 
 function upsertMeta(attr: 'name' | 'property', key: string, content: string) {
   if (typeof document === 'undefined' || !content) return;
