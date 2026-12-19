@@ -119,11 +119,12 @@ export async function createExpressApp() {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
     res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
 
     if (!isDev) {
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://oauth.telegram.org; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://t.me https://aistudio.google.com https://*.usercontent.goog https://*.google.com; object-src 'none'; base-uri 'self';"
+        "default-src 'self'; script-src 'self' 'unsafe-inline' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: blob: https:; font-src 'self' data: https:; connect-src 'self' https: wss:; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com https://oauth.telegram.org; frame-ancestors 'self' https://web.telegram.org https://*.telegram.org https://t.me https://aistudio.google.com https://*.usercontent.goog https://*.google.com; object-src 'none'; base-uri 'self';"
       );
     }
     next();

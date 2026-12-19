@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -13,6 +13,7 @@ import {
   ChevronDown,
   ChevronUp,
   LogIn,
+  ArrowRightLeft,
 } from 'lucide-react';
 import { auth, firebaseConfig, signInWithGoogle } from '../lib/firebase';
 import {
@@ -28,8 +29,13 @@ import {
   BackupCollectionKey,
   BackupProgressState,
   BackupSummaryCounts,
+  downloadLegacyCacheAsJson,
   exportFullFirestoreBackup,
   importFirestoreBackup,
+  inspectLegacyBrowserCache,
+  LegacyCacheInspection,
+  migrateDirectlyFromLegacyCloudDb,
+  migrateLegacyCacheProductsToActiveDb,
   parseBackupFile,
   ParsedBackupPreview,
   triggerBackupJsonDownload,
@@ -104,6 +110,63 @@ export const AdminFirebaseMigrationPanel: React.FC<AdminFirebaseMigrationPanelPr
   const [importError, setImportError] = useState<string | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // One-click legacy transfer state (Browser IndexedDB cache OR direct old cloud DB)
+  const [legacyCache, setLegacyCache] = useState<LegacyCacheInspection | null>(null);
+  const [isTransferringLegacy, setIsTransferringLegacy] = useState(false);
+  const [legacyProgress, setLegacyProgress] = useState<BackupProgressState | null>(null);
+  const [legacySuccessMsg, setLegacySuccessMsg] = useState<string | null>(null);
+  const [legacyError, setLegacyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    inspectLegacyBrowserCache().then((res) => {
+      if (active) setLegacyCache(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleTransferFromBrowserCache = async () => {
+    if (!legacyCache?.found || legacyCache.items.length === 0) return;
+    setLegacyError(null);
+    setLegacySuccessMsg(null);
+    setIsTransferringLegacy(true);
+    setLegacyProgress(null);
+    try {
+      const { totalImported } = await migrateLegacyCacheProductsToActiveDb(
+        legacyCache.items,
+        (p) => setLegacyProgress(p)
+      );
+      setLegacySuccessMsg(
+        `Успішно перенесено ${totalImported.toLocaleString('uk-UA')} товарів у нову базу ${firebaseConfig.projectId}!`
+      );
+      await onImportCompleted();
+    } catch (err: any) {
+      setLegacyError(err?.message || 'Не вдалося перенести товари з кешу браузера.');
+    } finally {
+      setIsTransferringLegacy(false);
+    }
+  };
+
+  const handleTransferFromOldCloudDb = async () => {
+    setLegacyError(null);
+    setLegacySuccessMsg(null);
+    setIsTransferringLegacy(true);
+    setLegacyProgress(null);
+    try {
+      const { totalImported } = await migrateDirectlyFromLegacyCloudDb((p) => setLegacyProgress(p));
+      setLegacySuccessMsg(
+        `Успішно скопійовано ${totalImported.toLocaleString('uk-UA')} документів зі старої хмарної бази у ${firebaseConfig.projectId}!`
+      );
+      await onImportCompleted();
+    } catch (err: any) {
+      setLegacyError(err?.message || 'Не вдалося скопіювати дані зі старої бази.');
+    } finally {
+      setIsTransferringLegacy(false);
+    }
+  };
 
   const currentGoogleUser = auth.currentUser;
   const hasAdminGoogleAuth = Boolean(
@@ -300,6 +363,110 @@ export const AdminFirebaseMigrationPanel: React.FC<AdminFirebaseMigrationPanelPr
           <span>{authError}</span>
         </div>
       )}
+
+      {/* One-Click Direct Transfer Bar (Legacy IndexedDB Cache + Direct Old Cloud Copy) */}
+      <div className="px-6 py-5 bg-blue-50/70 dark:bg-blue-950/30 border-b border-gray-200 dark:border-gray-700 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="space-y-1">
+            <h4 className="text-sm font-bold text-gray-900 dark:text-white flex items-center gap-2">
+              <ArrowRightLeft size={16} className="text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>Швидкий перенос товарів зі старої бази у «{firebaseConfig.projectId}»</span>
+            </h4>
+            {legacyCache?.found ? (
+              <p className="text-xs text-gray-700 dark:text-gray-300">
+                У кеші вашого браузера знайдено{' '}
+                <strong className="font-mono tabular-nums text-gray-900 dark:text-white">
+                  {legacyCache.count.toLocaleString('uk-UA')} товарів
+                </strong>{' '}
+                зі старої бази — їх можна перенести прямо зараз в 1 клік (навіть якщо на старій базі вичерпано денний ліміт).
+              </p>
+            ) : (
+              <p className="text-xs text-gray-600 dark:text-gray-400">
+                Можна скопіювати товари напряму зі старої хмарної бази (працює одразу після оновлення її денної квоти о 10:00 за Києвом) або завантажити через JSON/Excel.
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {legacyCache?.found && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleTransferFromBrowserCache}
+                  disabled={isTransferringLegacy || isImporting || isExporting}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                >
+                  {isTransferringLegacy ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}
+                  <span>
+                    Перенести {legacyCache.count.toLocaleString('uk-UA')} товарів зараз
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadLegacyCacheAsJson(legacyCache.items)}
+                  disabled={isTransferringLegacy}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Download size={14} />
+                  <span>Зберегти JSON</span>
+                </button>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={handleTransferFromOldCloudDb}
+              disabled={isTransferringLegacy || isImporting || isExporting}
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                legacyCache?.found
+                  ? 'border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-800 dark:text-gray-200'
+                  : 'bg-blue-600 hover:bg-blue-700 text-white'
+              }`}
+            >
+              {isTransferringLegacy ? <Loader2 size={15} className="animate-spin" /> : <ArrowRightLeft size={15} />}
+              <span>Скопіювати зі старої хмарної бази</span>
+            </button>
+          </div>
+        </div>
+
+        {isTransferringLegacy && legacyProgress && (
+          <div className="pt-2">
+            <div className="flex items-center justify-between text-xs text-gray-700 dark:text-gray-300">
+              <span>
+                {legacyProgress.phase === 'reading' ? 'Читання' : 'Запис'}: {legacyProgress.collectionLabel}
+              </span>
+              <span className="font-mono tabular-nums">
+                {legacyProgress.overallDone.toLocaleString('uk-UA')} / {legacyProgress.overallTotal.toLocaleString('uk-UA')}
+              </span>
+            </div>
+            <div className="mt-1.5 h-2 w-full rounded-full bg-white/80 dark:bg-gray-800 overflow-hidden">
+              <div
+                className="h-full bg-blue-600 transition-all duration-200"
+                style={{
+                  width: `${Math.max(
+                    4,
+                    Math.round((legacyProgress.overallDone / Math.max(1, legacyProgress.overallTotal)) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {legacyError && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-xs text-red-700 dark:text-red-300 flex items-start gap-2">
+            <AlertCircle size={15} className="shrink-0 mt-0.5" />
+            <span>{legacyError}</span>
+          </div>
+        )}
+
+        {legacySuccessMsg && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+            <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+            <span className="font-semibold">{legacySuccessMsg}</span>
+          </div>
+        )}
+      </div>
 
       {/* Main Two-Column Grid */}
       <div className="grid grid-cols-1 xl:grid-cols-12 divide-y xl:divide-y-0 xl:divide-x divide-gray-200 dark:divide-gray-700">

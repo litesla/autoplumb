@@ -1,13 +1,16 @@
+import { initializeApp, getApps } from 'firebase/app';
 import {
   collection,
   doc,
   getDocs,
+  getFirestore,
   Timestamp,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, firebaseConfig } from '../lib/firebase';
 import { invalidateProductsCache } from '../lib/supabaseClient';
 import { isAdminEmail, formatAdminEmailsLabel } from '../config/adminConfig';
+import legacyFirebaseConfig from '../../firebase-applet-config.json';
 
 export const BACKUP_SCHEMA_VERSION = 1;
 
@@ -634,3 +637,279 @@ export async function importFirestoreBackup(options: {
   await invalidateProductsCache();
   return { importedByCollection, totalImported: overallDone };
 }
+
+export interface LegacyCacheInspection {
+  found: boolean;
+  count: number;
+  updatedAt: number | null;
+  sourceKey: string | null;
+  items: Array<Record<string, any>>;
+}
+
+/**
+ * Inspects the browser's IndexedDB catalog cache for products saved from the previous
+ * Firebase database (e.g. key `products_v1`) so they can be transferred instantly into
+ * the new Firebase project even when the old project's daily read quota is exhausted.
+ */
+export async function inspectLegacyBrowserCache(): Promise<LegacyCacheInspection> {
+  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
+    return { found: false, count: 0, updatedAt: null, sourceKey: null, items: [] };
+  }
+
+  const activeKey = `products_v1_${firebaseConfig.projectId}`;
+
+  return new Promise((resolve) => {
+    try {
+      const openReq = indexedDB.open('autoplumb_firestore_cache', 1);
+      openReq.onerror = () => resolve({ found: false, count: 0, updatedAt: null, sourceKey: null, items: [] });
+      openReq.onupgradeneeded = () => {
+        const database = openReq.result;
+        if (!database.objectStoreNames.contains('catalog')) {
+          database.createObjectStore('catalog');
+        }
+      };
+      openReq.onsuccess = () => {
+        const database = openReq.result;
+        try {
+          if (!database.objectStoreNames.contains('catalog')) {
+            database.close();
+            resolve({ found: false, count: 0, updatedAt: null, sourceKey: null, items: [] });
+            return;
+          }
+          const tx = database.transaction('catalog', 'readonly');
+          const store = tx.objectStore('catalog');
+          const keysReq = store.getAllKeys();
+          keysReq.onerror = () => {
+            database.close();
+            resolve({ found: false, count: 0, updatedAt: null, sourceKey: null, items: [] });
+          };
+          keysReq.onsuccess = () => {
+            const keys = (keysReq.result || []).map((k) => String(k));
+            const candidateKeys = keys.filter((k) => k !== activeKey && k.startsWith('products_'));
+            if (candidateKeys.length === 0) {
+              database.close();
+              resolve({ found: false, count: 0, updatedAt: null, sourceKey: null, items: [] });
+              return;
+            }
+
+            let best: LegacyCacheInspection = {
+              found: false,
+              count: 0,
+              updatedAt: null,
+              sourceKey: null,
+              items: [],
+            };
+            let pending = candidateKeys.length;
+
+            for (const key of candidateKeys) {
+              const getReq = store.get(key);
+              getReq.onsuccess = () => {
+                const record = getReq.result;
+                const arr = Array.isArray(record?.items) ? record.items : [];
+                if (arr.length > best.count) {
+                  best = {
+                    found: true,
+                    count: arr.length,
+                    updatedAt: typeof record?.updatedAt === 'number' ? record.updatedAt : null,
+                    sourceKey: key,
+                    items: arr,
+                  };
+                }
+                pending--;
+                if (pending === 0) {
+                  database.close();
+                  resolve(best);
+                }
+              };
+              getReq.onerror = () => {
+                pending--;
+                if (pending === 0) {
+                  database.close();
+                  resolve(best);
+                }
+              };
+            }
+          };
+        } catch {
+          database.close();
+          resolve({ found: false, count: 0, updatedAt: null, sourceKey: null, items: [] });
+        }
+      };
+    } catch {
+      resolve({ found: false, count: 0, updatedAt: null, sourceKey: null, items: [] });
+    }
+  });
+}
+
+export function downloadLegacyCacheAsJson(items: Array<Record<string, any>>): string {
+  const payload: FirebaseBackupPayload = {
+    version: BACKUP_SCHEMA_VERSION,
+    app: 'Autoplamb',
+    exportedAt: new Date().toISOString(),
+    sourceProjectId: legacyFirebaseConfig.projectId || 'legacy-cache',
+    sourceDatabaseId: legacyFirebaseConfig.firestoreDatabaseId || '(default)',
+    collections: {
+      products: items
+        .filter((p) => p && p.id !== undefined && p.id !== null)
+        .map((p) => ({
+          id: String(p.id),
+          data: serializeValue(sanitizeProductForRuleCompliance(p)),
+        })),
+      product_internal: [],
+      orders: [],
+      reviews: [],
+      blog: [],
+      user_profiles: [],
+      settings: [],
+      content: [],
+      chats: [],
+    },
+  };
+  return triggerBackupJsonDownload(payload);
+}
+
+export async function migrateLegacyCacheProductsToActiveDb(
+  items: Array<Record<string, any>>,
+  onProgress?: (progress: BackupProgressState) => void
+): Promise<{ totalImported: number }> {
+  ensureAdminSignedIn();
+
+  const validItems = items.filter((p) => p && p.id !== undefined && p.id !== null);
+  if (validItems.length === 0) {
+    throw new Error('У локальному кеші немає товарів для перенесення.');
+  }
+
+  const ops: PendingWriteOp[] = validItems.map((raw) => {
+    const id = String(raw.id).trim().slice(0, 128);
+    const cleaned = sanitizeProductForRuleCompliance(deserializeValue(raw));
+    return {
+      pathSegments: ['products', id],
+      data: cleaned,
+      estimatedBytes: JSON.stringify(cleaned).length + 256,
+    };
+  });
+
+  const written = await commitOperationsInSafeBatches(ops, (count) => {
+    onProgress?.({
+      phase: 'writing',
+      collectionKey: 'products',
+      collectionLabel: 'Товари каталогу (з кешу старої бази)',
+      processed: count,
+      total: ops.length,
+      overallDone: count,
+      overallTotal: ops.length,
+    });
+  });
+
+  await invalidateProductsCache();
+  return { totalImported: written };
+}
+
+/**
+ * Connects read-only to the previous Firebase database (firebase-applet-config.json)
+ * and copies public collections (products, blog, reviews, settings, content) straight
+ * into the active new Firebase project in one click.
+ */
+export async function migrateDirectlyFromLegacyCloudDb(
+  onProgress?: (progress: BackupProgressState) => void
+): Promise<{ importedByCollection: Record<string, number>; totalImported: number }> {
+  ensureAdminSignedIn();
+
+  if (legacyFirebaseConfig.projectId === firebaseConfig.projectId) {
+    throw new Error('Активний проєкт збігається зі старим проєктом.');
+  }
+
+  const legacyAppName = 'legacy-migration-source';
+  const existing = getApps().find((a) => a.name === legacyAppName);
+  const legacyApp = existing || initializeApp(legacyFirebaseConfig, legacyAppName);
+  const legacyDb =
+    legacyFirebaseConfig.firestoreDatabaseId && legacyFirebaseConfig.firestoreDatabaseId !== '(default)'
+      ? getFirestore(legacyApp, legacyFirebaseConfig.firestoreDatabaseId)
+      : getFirestore(legacyApp);
+
+  const publicCollections: Array<{ key: 'products' | 'blog' | 'reviews' | 'settings' | 'content'; label: string }> = [
+    { key: 'products', label: 'Товари каталогу' },
+    { key: 'blog', label: 'Блог' },
+    { key: 'reviews', label: 'Відгуки' },
+    { key: 'settings', label: 'Налаштування' },
+    { key: 'content', label: 'Контент сайту' },
+  ];
+
+  const collected: Record<string, SerializedDocEntry[]> = {};
+  let totalToWrite = 0;
+
+  for (let i = 0; i < publicCollections.length; i++) {
+    const col = publicCollections[i];
+    onProgress?.({
+      phase: 'reading',
+      collectionKey: col.key,
+      collectionLabel: `${col.label} (зі старої бази)`,
+      processed: 0,
+      total: 1,
+      overallDone: i,
+      overallTotal: publicCollections.length,
+    });
+
+    try {
+      const snap = await getDocs(collection(legacyDb, col.key));
+      collected[col.key] = snap.docs.map((d) => ({
+        id: d.id,
+        data: serializeValue(col.key === 'products' ? sanitizeProductForRuleCompliance(d.data()) : d.data()),
+      }));
+      totalToWrite += collected[col.key].length;
+    } catch (err: any) {
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+        throw new Error(
+          'У старої бази Firebase зараз вичерпано денний безкоштовний ліміт читання (оновлюється о 10:00 за Києвом). Скористайтеся кнопкою перенесення з кешу браузера вище або повторіть цей прямий перенос після 10:00.'
+        );
+      }
+      collected[col.key] = [];
+    }
+  }
+
+  if (totalToWrite === 0) {
+    throw new Error('У старій хмарній базі не знайдено документів для перенесення.');
+  }
+
+  const importedByCollection: Record<string, number> = {};
+  let overallDone = 0;
+
+  for (const col of publicCollections) {
+    const entries = collected[col.key] || [];
+    if (entries.length === 0) continue;
+
+    const ops: PendingWriteOp[] = entries
+      .filter((entry) => entry.id && entry.id.length <= 128)
+      .map((entry) => {
+        let restored = deserializeValue(entry.data);
+        if (col.key === 'products') {
+          restored = sanitizeProductForRuleCompliance(restored);
+        }
+        return {
+          pathSegments: [col.key, entry.id],
+          data: restored,
+          estimatedBytes: JSON.stringify(entry.data).length + 256,
+        };
+      });
+
+    const startDone = overallDone;
+    const written = await commitOperationsInSafeBatches(ops, (count) => {
+      overallDone = startDone + count;
+      onProgress?.({
+        phase: 'writing',
+        collectionKey: col.key,
+        collectionLabel: col.label,
+        processed: count,
+        total: ops.length,
+        overallDone,
+        overallTotal: totalToWrite,
+      });
+    });
+    importedByCollection[col.key] = written;
+  }
+
+  await invalidateProductsCache();
+  return { importedByCollection, totalImported: overallDone };
+}
+
