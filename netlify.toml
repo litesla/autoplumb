@@ -24,6 +24,12 @@
     Permissions-Policy = "camera=(), microphone=(), geolocation=()"
     X-XSS-Protection = "1; mode=block"
 
+[[headers]]
+  for = "/catalog-snapshot.json"
+  [headers.values]
+    Cache-Control = "public, max-age=300, must-revalidate"
+    X-Robots-Tag = "noindex"
+
 [[redirects]]
   from = "/api/*"
   to = "/.netlify/functions/api"

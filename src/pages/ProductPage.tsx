@@ -20,6 +20,7 @@ const ProductPage: React.FC = () => {
   const [product, setProduct] = useState<Product | null>(null);
   const [recommendedProducts, setRecommendedProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
+  const [productError, setProductError] = useState<string | null>(null);
   const [currentImage, setCurrentImage] = useState(0);
   const [isAdded, setIsAdded] = useState(false);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
@@ -27,15 +28,18 @@ const ProductPage: React.FC = () => {
   useEffect(() => {
     setCurrentImage(0);
     setLoading(true);
+    setProduct(null);
+    setProductError(null);
     const fetchProduct = async () => {
       if (!id) return;
       try {
-        const { data } = await supabase
+        const { data, error } = await supabase
           .from('products')
           .select('*')
           .eq('id', id)
           .single();
 
+        if (error && error.code !== 'PGRST116') throw error;
         if (data) {
           const productData = { ...data, image: data.image_url || data.image } as Product;
           setProduct(productData);
@@ -53,6 +57,7 @@ const ProductPage: React.FC = () => {
         }
       } catch (error) {
         console.error('Error fetching product:', error);
+        setProductError('Не вдалося перевірити актуальні дані товару. Спробуйте пізніше.');
       } finally {
         setLoading(false);
       }
@@ -92,7 +97,7 @@ const ProductPage: React.FC = () => {
   if (!product) {
     return (
       <div className="min-h-screen bg-[#f5f6f8] dark:bg-[#111318] flex flex-col items-center justify-center p-4 text-center">
-        <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-white mb-4">Товар не знайдено</h2>
+        <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-white mb-4">{productError || 'Товар не знайдено'}</h2>
         <button
           type="button"
           onClick={() => navigate('/')}
