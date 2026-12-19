@@ -12,14 +12,14 @@ import {
   ShoppingBag,
   MapPin
 } from 'lucide-react';
-import { supabase } from '../lib/supabaseClient';
+import { supabase, fetchLiveProduct } from '../lib/supabaseClient';
 import { auth } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { triggerHaptic } from '../lib/telegram';
 import { DeliveryAddressHelper } from '../components/DeliveryAddressHelper';
 
 export const CheckoutPage: React.FC = () => {
-  const { items, total, clearCart } = useCart();
+  const { items, total, clearCart, refreshPrices } = useCart();
   const { user } = useAuth();
   const navigate = useNavigate();
   const [formData, setFormData] = useState({
@@ -105,6 +105,31 @@ export const CheckoutPage: React.FC = () => {
 
     setLoading(true);
     triggerHaptic('medium');
+
+    // Listing prices can come from the shared daily catalog. Verify each cart
+    // item before accepting an order; never silently charge a changed price.
+    try {
+      const prices: Record<string, number> = Object.create(null);
+      for (const item of items) {
+        const current = await fetchLiveProduct(item.id, true);
+        if (!current || !Number.isFinite(current.price) || current.price < 0) {
+          setNotice('Товар «' + item.name + '» більше недоступний. Перевірте кошик.');
+          setLoading(false);
+          return;
+        }
+        prices[String(item.id)] = current.price;
+      }
+      if (items.some(item => prices[String(item.id)] !== item.price)) {
+        refreshPrices(prices);
+        setNotice('Ціни деяких товарів оновилися. Перевірте нову суму та підтвердьте замовлення ще раз.');
+        setLoading(false);
+        return;
+      }
+    } catch {
+      setNotice('Не вдалося перевірити актуальні ціни. Спробуйте оформити замовлення пізніше.');
+      setLoading(false);
+      return;
+    }
 
     const deliveryMethodLabel =
       formData.deliveryMethod === 'nova_poshta'
