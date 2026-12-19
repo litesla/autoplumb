@@ -16,14 +16,17 @@ const urlset = urls => HEADER + '\n<urlset xmlns="' + NS + '">\n' +
 const sitemapIndex = urls => HEADER + '\n<sitemapindex xmlns="' + NS + '">\n' +
   urls.map(url => '  <sitemap><loc>' + escapeXml(url) + '</loc></sitemap>').join('\n') + '\n</sitemapindex>\n';
 
-export async function loadProductIds(fetcher = globalThis.fetch) {
+const PUBLIC_FIELDS = ['name', 'price', 'category', 'description', 'image', 'image_url', 'stock', 'type', 'brand', 'article', 'created_at', 'createdAt', 'rating', 'reviewCount', 'reviews', 'specs'];
+const FIELDS = ['__name__', ...PUBLIC_FIELDS];
+
+async function loadProductDocuments(fetcher, fieldPaths) {
   const parent = 'projects/' + PROJECT + '/databases/' + DATABASE + '/documents';
   const response = await fetcher('https://firestore.googleapis.com/v1/' + parent + ':runQuery', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ structuredQuery: {
       from: [{ collectionId: 'products' }],
-      select: { fields: [{ fieldPath: '__name__' }] },
+      select: { fields: fieldPaths.map(fieldPath => ({ fieldPath })) },
       orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
     } }),
     signal: AbortSignal.timeout(120000),
@@ -32,17 +35,58 @@ export async function loadProductIds(fetcher = globalThis.fetch) {
   const rows = await response.json();
   if (!Array.isArray(rows) || rows.some(row => !row || row.error)) throw new Error('Unexpected Firestore response');
   const prefix = parent + '/products/';
-  const ids = new Set();
+  const docs = new Map();
   for (const row of rows) {
     if (!row.document) continue;
     const name = row.document.name;
     if (typeof name !== 'string' || !name.startsWith(prefix)) throw new Error('Unexpected product document path');
     const id = name.slice(prefix.length);
     if (!id || id.includes('/') || id === '.' || id === '..') throw new Error('Invalid product ID');
-    ids.add(id);
+    docs.set(id, row.document.fields || {});
   }
-  if (!ids.size) throw new Error('No products returned; keeping previous sitemap until catalog is checked');
-  return [...ids].sort();
+  if (!docs.size) throw new Error('No products returned; keeping previous sitemap until catalog is checked');
+  return docs;
+}
+
+export async function loadProductIds(fetcher = globalThis.fetch) {
+  return [...(await loadProductDocuments(fetcher, ['__name__'])).keys()].sort();
+}
+
+function scalar(field) {
+  if (!field || typeof field !== 'object') return undefined;
+  if (typeof field.stringValue === 'string') return field.stringValue;
+  if (typeof field.timestampValue === 'string') return field.timestampValue;
+  if (typeof field.booleanValue === 'boolean') return field.booleanValue;
+  const numeric = field.integerValue ?? field.doubleValue;
+  if (numeric !== undefined && Number.isFinite(Number(numeric))) return Number(numeric);
+  return undefined;
+}
+
+function imageUrl(value) {
+  if (typeof value !== 'string' || value.length > 4096) return '';
+  const first = value.split(/,(?=\s*(?:https?:|data:|\/))/i)[0].trim();
+  return /^(https?:\/\/|\/images\/|\/assets\/)/i.test(first) ? first : '';
+}
+
+export async function loadPublicProducts(fetcher = globalThis.fetch) {
+  const docs = await loadProductDocuments(fetcher, FIELDS);
+  return [...docs.keys()].sort().map(id => {
+    const fields = docs.get(id);
+    const data = Object.fromEntries(PUBLIC_FIELDS.filter(k => !['specs', 'image', 'image_url'].includes(k))
+      .map(key => [key, scalar(fields[key])]).filter(([, val]) => val !== undefined));
+    const specs = fields.specs;
+    // Only the public photo flag is needed for listing; never copy arbitrary specs or internal fields.
+    const manual = specs?.mapValue?.fields?.photoManual?.booleanValue === true ||
+      (typeof specs?.stringValue === 'string' && /"photoManual"\s*:\s*true/.test(specs.stringValue));
+    const image = imageUrl(scalar(fields.image_url)) || imageUrl(scalar(fields.image));
+    return { ...data, id, image, image_url: image, ...(manual ? { specs: '{"photoManual":true}' } : {}) };
+  });
+}
+
+export function makeCatalogSnapshot(products) {
+  const json = JSON.stringify({ version: 1, items: products });
+  if (Buffer.byteLength(json) > 40 * 1024 * 1024) throw new Error('Public catalog snapshot exceeds 40 MB');
+  return json + '\n';
 }
 
 export function makeSitemaps(ids) {
@@ -67,8 +111,10 @@ export function makeSitemaps(ids) {
 }
 
 async function main() {
-  const ids = await loadProductIds();
+  const products = await loadPublicProducts();
+  const ids = products.map(product => product.id);
   const files = makeSitemaps(ids);
+  files.set('catalog-snapshot.json', makeCatalogSnapshot(products));
   for (const [name, xml] of files) {
     const path = resolve(PUBLIC, name);
     const old = await readFile(path, 'utf8').catch(error => {
@@ -80,7 +126,7 @@ async function main() {
   for (const name of await readdir(PUBLIC)) {
     if (/^sitemap-products-\d+\.xml$/.test(name) && !files.has(name)) await unlink(resolve(PUBLIC, name));
   }
-  console.log('Generated sitemap for ' + ids.length + ' products, 2 site pages, ' + files.size + ' XML file(s).');
+  console.log('Generated sitemap for ' + ids.length + ' products, 2 site pages, ' + files.size + ' generated catalog/sitemap file(s).');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
