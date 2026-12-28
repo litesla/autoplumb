@@ -265,10 +265,12 @@ export async function createExpressApp() {
     const apiKey = String(req.headers["x-api-key"] || "");
     const masterKey = process.env.EXTERNAL_API_KEY || "";
 
+    const apiKeyBuf = Buffer.from(apiKey, "utf8");
+    const masterKeyBuf = Buffer.from(masterKey, "utf8");
     const keysMatch =
-      masterKey.length > 0 &&
-      apiKey.length === masterKey.length &&
-      crypto.timingSafeEqual(Buffer.from(apiKey), Buffer.from(masterKey));
+      masterKeyBuf.length > 0 &&
+      apiKeyBuf.length === masterKeyBuf.length &&
+      crypto.timingSafeEqual(apiKeyBuf, masterKeyBuf);
 
     if (!keysMatch) {
       return res.status(401).json({ error: "Unauthorized" });
