@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { Package, Truck, CheckCircle, Clock, MapPin, Phone, Search, ArrowRight, ArrowLeft } from 'lucide-react';
-import { Order } from '../lib/utils';
+import { Order, safeParseOrderItems } from '../lib/utils';
 import { motion } from 'motion/react';
 import { supabase } from '../lib/supabaseClient';
 import { useAuth } from '../context/AuthContext';
@@ -34,7 +34,7 @@ export const OrderTrackingPage: React.FC = () => {
             if (data && data.length > 0) {
               list = data.map(o => ({
                 ...o,
-                items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items
+                items: safeParseOrderItems(o.items)
               })) as Order[];
             }
           } catch {}
@@ -48,7 +48,7 @@ export const OrderTrackingPage: React.FC = () => {
               if (!seen.has(String(lo.id))) {
                 list.push({
                   ...lo,
-                  items: typeof lo.items === 'string' ? JSON.parse(lo.items) : lo.items
+                  items: safeParseOrderItems(lo.items)
                 });
               }
             });
@@ -75,7 +75,7 @@ export const OrderTrackingPage: React.FC = () => {
         if (data) {
           setOrder({
             ...data,
-            items: typeof data.items === 'string' ? JSON.parse(data.items) : data.items
+            items: safeParseOrderItems(data.items)
           } as Order);
           setLoading(false);
           return;
@@ -86,9 +86,11 @@ export const OrderTrackingPage: React.FC = () => {
 
       try {
         const localOrders = JSON.parse(localStorage.getItem('local_user_orders') || '[]');
-        const found = localOrders.find((o: any) => String(o.id) === String(id));
+        const found = Array.isArray(localOrders)
+          ? localOrders.find((o: any) => String(o.id) === String(id))
+          : null;
         if (found) {
-          setOrder(found);
+          setOrder({ ...found, items: safeParseOrderItems(found.items) });
         } else {
           setOrder(null);
         }
@@ -115,7 +117,7 @@ export const OrderTrackingPage: React.FC = () => {
           if (payload.new) {
             setOrder({
               ...payload.new,
-              items: typeof payload.new.items === 'string' ? JSON.parse(payload.new.items) : payload.new.items
+              items: safeParseOrderItems(payload.new.items)
             } as Order);
           }
         }

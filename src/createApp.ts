@@ -134,18 +134,21 @@ export async function createExpressApp() {
 
   // Strict rate limiter for all authentication endpoints (Max 5 requests per 60 seconds)
   const authLimiter = createRateLimiter({
+    prefix: "auth",
     windowMs: 60 * 1000,
     max: 5,
     message: "Too many requests. Please try again after 60 seconds.",
   });
 
   const aiLimiter = createRateLimiter({
+    prefix: "ai",
     windowMs: 60 * 1000,
     max: 30,
     message: "Забагато AI-запитів. Зачекайте хвилину та спробуйте ще раз.",
   });
 
   const chatLimiter = createRateLimiter({
+    prefix: "chat",
     windowMs: 60 * 1000,
     max: 15,
     message: "Забагато запитів до чату. Спробуйте через хвилину.",
@@ -259,10 +262,17 @@ export async function createExpressApp() {
 
   // API Routes
   app.post("/api/external/products", async (req, res) => {
-    const apiKey = req.headers["x-api-key"];
-    const masterKey = process.env.EXTERNAL_API_KEY;
+    const apiKey = String(req.headers["x-api-key"] || "");
+    const masterKey = process.env.EXTERNAL_API_KEY || "";
 
-    if (!masterKey || apiKey !== masterKey) {
+    const apiKeyBuf = Buffer.from(apiKey, "utf8");
+    const masterKeyBuf = Buffer.from(masterKey, "utf8");
+    const keysMatch =
+      masterKeyBuf.length > 0 &&
+      apiKeyBuf.length === masterKeyBuf.length &&
+      crypto.timingSafeEqual(apiKeyBuf, masterKeyBuf);
+
+    if (!keysMatch) {
       return res.status(401).json({ error: "Unauthorized" });
     }
 
@@ -441,7 +451,16 @@ export async function createExpressApp() {
     }
   });
 
-  const GEMINI_MODEL_CHAIN = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"] as const;
+  const GEMINI_MODEL_CHAIN = Array.from(
+    new Set(
+      [
+        process.env.GEMINI_MODEL?.trim() || "",
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
+      ].filter(Boolean)
+    )
+  );
 
   const extractCleanGeminiError = (error: any): string => {
     let raw = String(error?.message || error || "").trim();
@@ -935,6 +954,7 @@ export async function createExpressApp() {
   });
 
   const photoSearchLimiter = createRateLimiter({
+    prefix: "photo-search",
     windowMs: 60 * 1000,
     max: 480,
     message: "Забагато запитів пошуку фото. Зачекайте 1 хвилину.",
@@ -1016,7 +1036,6 @@ export async function createExpressApp() {
     ...WHOLE_VEHICLE_PATTERNS,
     ...BROKEN_OR_PLACEHOLDER_PATTERNS,
     ...KNOWN_OFF_TOPIC_OR_BAD_URLS,
-    "prom.ua",
     "olx.ua",
     "olx.pl",
     "ozon.ru",
@@ -1593,7 +1612,7 @@ export async function createExpressApp() {
     return results;
   };
 
-  // Free-tier Gemini 4 Hydrogen query rewriter with strict 3.5s timeout so slow AI never stalls search
+  // Gemini query rewriter with strict 4.5s timeout so slow AI never stalls search
   const expandHardProductQueriesWithAI = async (params: {
     name: string;
     category: string;
@@ -1604,48 +1623,44 @@ export async function createExpressApp() {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) return [];
     try {
-      const { GoogleGenAI } = await import("@google/genai");
+      const { GoogleGenAI, Type } = await import("@google/genai");
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { "User-Agent": "aistudio-build" } },
       });
 
       const domainLabel = params.type === "plumbing" ? "сантехніка / опалення" : "автозапчастини / автотовари";
-      const aiPromise = ai.interactions.create({
-        model: "gemini-4-hydrogen",
-        input: `Дай 2 точні пошукові запити для пошуку чистого каталожного фото цього товару (білий фон, сама деталь, без цілого автомобіля):
+      const prompt = `Дай 2 точні пошукові запити для пошуку чистого каталожного фото цього товару (білий фон, сама деталь, без цілого автомобіля):
 Назва: "${params.name}"
 Категорія: "${params.category || "—"}"
 Бренд: "${params.brand || "—"}"
 Артикул: "${params.article || "—"}"
 Розділ: "${domainLabel}"
 
-Поверни JSON із двома короткими запитами: 1) українською або російською для каталогів запчастин; 2) англійською для міжнародного пошуку OEM-деталі.`,
-        generation_config: { thinking_level: "minimal" },
-        store: false,
-        response_format: {
-          type: "text",
-          mime_type: "application/json",
-          schema: {
-            type: "object",
-            properties: {
-              queries: {
-                type: "array",
-                items: { type: "string" },
+Поверни JSON із двома короткими запитами: 1) українською або російською для каталогів запчастин; 2) англійською для міжнародного пошуку OEM-деталі.`;
+
+      const aiResult = await Promise.race([
+        generateContentWithFallback(ai, {
+          contents: prompt,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                queries: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
               },
+              required: ["queries"],
             },
-            required: ["queries"],
           },
-        },
-      });
-
-      const interaction = await Promise.race([
-        aiPromise,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500)),
+        }),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
       ]);
-      if (!interaction) return [];
+      if (!aiResult?.response?.text) return [];
 
-      const rawText = interaction.output_text?.trim();
+      const rawText = String(aiResult.response.text).replace(/```json/g, "").replace(/```/g, "").trim();
       if (!rawText) return [];
       const parsed = JSON.parse(rawText);
       if (!Array.isArray(parsed?.queries)) return [];
@@ -2667,7 +2682,7 @@ export async function createExpressApp() {
     if (baseFromEnv && !baseFromEnv.includes("MY_APP_URL")) {
       return baseFromEnv;
     }
-    return "https://autoplumb.ua";
+    return "https://autoplamb.netlify.app";
   };
 
   // Dynamic robots.txt with absolute Sitemap URL

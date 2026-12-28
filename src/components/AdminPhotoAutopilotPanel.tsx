@@ -532,15 +532,21 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
         let authHeaders = await getAdminAuthHeaders();
         let lastTokenRefresh = Date.now();
 
-        await syncAutopilotSessionRegistry(
-          currentState.sessionId,
-          liveUsedUrlsRef.current,
-          liveUsedHashesRef.current,
-          authHeaders,
-          controller.signal
-        );
+        try {
+          await syncAutopilotSessionRegistry(
+            currentState.sessionId,
+            liveUsedUrlsRef.current,
+            liveUsedHashesRef.current,
+            authHeaders,
+            controller.signal
+          );
+        } catch (syncErr: any) {
+          if (syncErr?.name === 'AbortError') throw syncErr;
+          console.warn('Autopilot server session sync skipped, using local uniqueness registry:', syncErr);
+        }
 
         let consecutiveRateLimits = 0;
+        const rateLimitRetriesById = new Map<string, number>();
         let nextIndex = 0;
         let completedCount = 0;
         let quotaPaused = false;
@@ -559,7 +565,7 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
           return flushChain;
         };
 
-        const CONCURRENCY = Math.min(5, runQueue.length);
+        const CONCURRENCY = Math.min(4, runQueue.length);
 
         const runWorker = async () => {
           while (!stopRequestedRef.current && !controller.signal.aborted && !quotaPaused) {
@@ -648,13 +654,20 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
                 };
                 if (failedOutcome.rateLimited) {
                   consecutiveRateLimits++;
-                  const backoffMs = Math.min(8000, consecutiveRateLimits * 2000);
+                  const prevRetries = rateLimitRetriesById.get(item.id) || 0;
+                  if (consecutiveRateLimits >= 6) {
+                    stopRequestedRef.current = true;
+                    onError('Пошукові системи тимчасово обмежили запити (429). Автопілот призупинено — продовжіть за 1–2 хвилини.');
+                    break;
+                  }
+                  const backoffMs = Math.min(10000, consecutiveRateLimits * 2000);
                   setCurrentTaskLabel(`Пауза ${Math.round(backoffMs / 1000)}с через ліміт запитів пошуку...`);
                   await sleep(backoffMs);
-                  if (!stopRequestedRef.current && !controller.signal.aborted) {
+                  if (prevRetries < 2 && !stopRequestedRef.current && !controller.signal.aborted) {
+                    rateLimitRetriesById.set(item.id, prevRetries + 1);
                     runQueue.push(item);
+                    continue;
                   }
-                  continue;
                 }
 
                 consecutiveRateLimits = 0;

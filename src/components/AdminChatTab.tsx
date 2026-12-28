@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { db } from '../lib/firebase';
 import { collection, doc, onSnapshot, query, orderBy, setDoc, addDoc, serverTimestamp, getDocs } from 'firebase/firestore';
-import { MessageSquare, Send, Phone, User, Check, Clock, ShieldCheck } from 'lucide-react';
+import { MessageSquare, Send, Phone, User, Check, Clock, ShieldCheck, ArrowLeft } from 'lucide-react';
 
 interface ChatSession {
   id: string;
@@ -176,20 +176,20 @@ export const AdminChatTab: React.FC = () => {
           {chatError}
         </div>
       )}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-4xl font-black text-gray-900 dark:text-white">Онлайн Підтримка</h1>
-          <p className="text-gray-500 dark:text-gray-400 font-medium">Спілкуйтеся з клієнтами у реальному часі</p>
+          <h1 className="text-2xl sm:text-4xl font-black text-gray-900 dark:text-white">Онлайн Підтримка</h1>
+          <p className="text-sm text-gray-500 dark:text-gray-400 font-medium">Спілкуйтеся з клієнтами у реальному часі</p>
         </div>
-        <div className="flex items-center space-x-2 bg-blue-50 text-blue-600 px-4 py-2 rounded-xl dark:bg-blue-900/30 dark:text-blue-400">
+        <div className="flex items-center space-x-2 bg-blue-50 text-blue-600 px-3.5 py-2 rounded-xl dark:bg-blue-900/30 dark:text-blue-400">
           <ShieldCheck size={18} />
           <span className="text-xs font-black">Режим оператора</span>
         </div>
       </div>
 
-      <div className="bg-white dark:bg-gray-800 rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm flex flex-1 overflow-hidden h-[500px]">
+      <div className="bg-white dark:bg-gray-800 rounded-2xl sm:rounded-[32px] border border-gray-100 dark:border-gray-700 shadow-sm flex flex-1 overflow-hidden min-h-[420px]">
         {/* Sessions Sidebar list */}
-        <div className="w-80 border-r border-gray-150 dark:border-gray-750 flex flex-col h-full bg-gray-50/20 dark:bg-gray-900/10">
+        <div className={`${selectedSession ? 'hidden md:flex' : 'flex'} w-full md:w-80 md:border-r border-gray-150 dark:border-gray-750 flex-col h-full bg-gray-50/20 dark:bg-gray-900/10`}>
           <div className="p-4 border-b border-gray-150 dark:border-gray-750 bg-white dark:bg-gray-800">
             <h3 className="text-xs font-black text-gray-400 uppercase tracking-wider">Активні чати ({sessions.length})</h3>
           </div>
@@ -209,12 +209,12 @@ export const AdminChatTab: React.FC = () => {
                       isSelected ? 'bg-blue-50/50 dark:bg-blue-950/20 border-l-4 border-blue-600' : ''
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center space-x-2 font-bold text-gray-900 dark:text-white text-sm">
-                        <User size={14} className="text-gray-400" />
-                        <span className="truncate max-w-[140px]">{sess.customerName}</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2 font-bold text-gray-900 dark:text-white text-sm min-w-0">
+                        <User size={14} className="text-gray-400 shrink-0" />
+                        <span className="truncate">{sess.customerName}</span>
                       </div>
-                      <span className="text-[10px] text-gray-400 font-semibold">{formatTime(sess.lastMessageAt)}</span>
+                      <span className="text-[10px] text-gray-400 font-semibold shrink-0">{formatTime(sess.lastMessageAt)}</span>
                     </div>
                     
                     <div className="text-xs text-gray-500 dark:text-gray-400 truncate pr-4">
@@ -245,32 +245,42 @@ export const AdminChatTab: React.FC = () => {
         </div>
 
         {/* Conversation Thread */}
-        <div className="flex-1 flex flex-col h-full bg-white dark:bg-gray-800">
+        <div className={`${selectedSession ? 'flex' : 'hidden md:flex'} flex-1 flex-col h-full bg-white dark:bg-gray-800 min-w-0`}>
           {selectedSession ? (
             <>
               {/* Target Session Header */}
-              <div className="px-6 py-4 border-b border-gray-150 dark:border-gray-750 flex items-center justify-between">
-                <div>
-                  <h3 className="font-extrabold text-gray-900 dark:text-white text-base">
-                    Чат з: {selectedSession.customerName}
-                  </h3>
-                  {selectedSession.customerPhone && (
-                    <p className="text-xs text-gray-400 font-mono flex items-center gap-1.5 mt-0.5">
-                      <Phone size={12} />
-                      {selectedSession.customerPhone}
-                    </p>
-                  )}
+              <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-gray-150 dark:border-gray-750 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSession(null)}
+                    aria-label="Назад до списку чатів"
+                    className="md:hidden w-9 h-9 rounded-xl bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-200 flex items-center justify-center shrink-0"
+                  >
+                    <ArrowLeft size={16} />
+                  </button>
+                  <div className="min-w-0">
+                    <h3 className="font-extrabold text-gray-900 dark:text-white text-sm sm:text-base truncate">
+                      Чат з: {selectedSession.customerName}
+                    </h3>
+                    {selectedSession.customerPhone && (
+                      <p className="text-xs text-gray-400 font-mono flex items-center gap-1.5 mt-0.5">
+                        <Phone size={12} />
+                        {selectedSession.customerPhone}
+                      </p>
+                    )}
+                  </div>
                 </div>
                 <button
                   onClick={() => handleCloseSession(selectedSession.id)}
-                  className="px-3.5 py-1.5 text-xs bg-red-50 text-red-600 rounded-xl hover:bg-red-100 dark:bg-red-900/20 dark:text-red-400 font-black transition-all"
+                  className="px-3 py-1.5 text-xs bg-red-50 text-red-600 rounded-xl hover:bg-red-100 dark:bg-red-900/20 dark:text-red-400 font-black transition-all shrink-0"
                 >
-                  Закрити діалог
+                  Закрити
                 </button>
               </div>
 
               {/* Message Scroll View */}
-              <div className="flex-1 overflow-y-auto p-6 bg-gray-50/30 dark:bg-gray-950/10 space-y-4">
+              <div className="flex-1 overflow-y-auto p-4 sm:p-6 bg-gray-50/30 dark:bg-gray-950/10 space-y-4">
                 {messages.map((msg) => {
                   const isAdmin = msg.senderType === 'admin';
                   return (
@@ -279,7 +289,7 @@ export const AdminChatTab: React.FC = () => {
                         {isAdmin ? 'Ви (Менеджер)' : msg.senderName}
                       </span>
                       <div
-                        className={`max-w-[70%] rounded-2xl px-4 py-3 text-sm font-medium shadow-sm transition-all break-words ${
+                        className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-4 py-3 text-sm font-medium shadow-sm transition-all break-words ${
                           isAdmin
                             ? 'bg-blue-600 text-white rounded-tr-none'
                             : 'bg-white dark:bg-gray-700 text-gray-900 dark:text-white rounded-tl-none border border-gray-100 dark:border-gray-650'
@@ -297,13 +307,13 @@ export const AdminChatTab: React.FC = () => {
               </div>
 
               {/* Reply Form */}
-              <form onSubmit={handleSendReply} className="p-4 border-t border-gray-150 dark:border-gray-750 flex items-center space-x-3 bg-white dark:bg-gray-800">
+              <form onSubmit={handleSendReply} className="p-3 sm:p-4 border-t border-gray-150 dark:border-gray-750 flex items-center space-x-2.5 sm:space-x-3 bg-white dark:bg-gray-800">
                 <input
                   type="text"
                   value={replyText}
                   onChange={(e) => setReplyText(e.target.value)}
                   placeholder={`Написати відповідь для ${selectedSession.customerName}...`}
-                  className="flex-1 px-4 py-3 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm font-medium transition-all text-gray-900 dark:text-white"
+                  className="flex-1 px-3.5 sm:px-4 py-3 bg-gray-50 dark:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 text-base sm:text-sm font-medium transition-all text-gray-900 dark:text-white"
                 />
                 <button
                   type="submit"

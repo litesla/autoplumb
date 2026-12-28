@@ -3,7 +3,7 @@ import { ShoppingCart, Check, Package, Heart } from 'lucide-react';
 import { Product, triggerFlyToCart } from '../lib/utils';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
 import { triggerHaptic } from '../lib/telegram';
 
@@ -25,6 +25,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const prevImgRef = React.useRef(initialImage);
 
   const wishlisted = isInWishlist(product.id);
+  const isOutOfStock = typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock <= 0;
+  const productUrl = `/product/${encodeURIComponent(String(product.id))}`;
 
   React.useEffect(() => {
     const nextImg = getSanitizedProductImage(product);
@@ -43,15 +45,16 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   }, [currentImg]);
 
   const handleCardClick = (e: React.MouseEvent) => {
-    if (!(e.target as HTMLElement).closest('button')) {
+    if (!(e.target as HTMLElement).closest('button, a')) {
       triggerHaptic('light');
-      navigate(`/product/${product.id}`);
+      navigate(productUrl);
     }
   };
 
   const handleAddToCart = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (isOutOfStock) return;
     triggerHaptic('medium');
     triggerFlyToCart(currentImg, e);
     addItem({ ...product, image: currentImg });
@@ -95,23 +98,30 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     >
       {/* Photo Stage */}
       <div className="aspect-square bg-[#f7f8fa] dark:bg-[#1f232c] rounded-xl relative overflow-hidden flex items-center justify-center p-2.5 sm:p-3 mb-2.5">
-        {currentImg ? (
-          <img
-            ref={imgRef}
-            src={currentImg}
-            alt={product.name}
-            className={`w-full h-full object-contain transition-all duration-300 md:group-hover:scale-105 ${
-              imgLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
-            }`}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onLoad={() => setImgLoaded(true)}
-            onError={handleImageError}
-          />
-        ) : (
-          <Package size={30} strokeWidth={1.5} className="text-slate-300 dark:text-zinc-600" />
-        )}
+        <Link
+          to={productUrl}
+          onClick={() => triggerHaptic('light')}
+          aria-label={product.name}
+          className="w-full h-full flex items-center justify-center"
+        >
+          {currentImg ? (
+            <img
+              ref={imgRef}
+              src={currentImg}
+              alt={product.name}
+              className={`w-full h-full object-contain transition-all duration-300 md:group-hover:scale-105 ${
+                imgLoaded ? 'opacity-100 scale-100' : 'opacity-0 scale-95'
+              }`}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              onLoad={() => setImgLoaded(true)}
+              onError={handleImageError}
+            />
+          ) : (
+            <Package size={30} strokeWidth={1.5} className="text-slate-300 dark:text-zinc-600" />
+          )}
+        </Link>
 
         <button
           type="button"
@@ -148,7 +158,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             );
           })()}
           <h3 className="text-xs sm:text-[13px] font-medium text-slate-800 dark:text-zinc-200 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-2 leading-[1.35] min-h-[2.2rem]">
-            {product.name}
+            <Link to={productUrl} onClick={() => triggerHaptic('light')} className="hover:underline decoration-blue-500/40">
+              {product.name}
+            </Link>
           </h3>
         </div>
 
@@ -160,16 +172,25 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
           <button
             type="button"
+            disabled={isOutOfStock}
             onClick={handleAddToCart}
-            aria-label="Додати в кошик"
-            className={`min-h-[38px] min-w-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer shrink-0 active:scale-95 ${
-              isAdded
-                ? 'bg-emerald-600 text-white'
-                : 'bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-[#222631] dark:text-zinc-200 dark:hover:bg-white dark:hover:text-slate-900 text-slate-800'
+            aria-label={isOutOfStock ? 'Немає в наявності' : 'Додати в кошик'}
+            className={`min-h-[38px] min-w-[38px] sm:min-h-[40px] px-2.5 sm:px-3.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors shrink-0 ${
+              isOutOfStock
+                ? 'bg-slate-100 text-slate-400 dark:bg-zinc-800/70 dark:text-zinc-500 cursor-not-allowed'
+                : isAdded
+                ? 'bg-emerald-600 text-white cursor-pointer active:scale-95'
+                : 'bg-slate-100 hover:bg-slate-900 hover:text-white dark:bg-[#222631] dark:text-zinc-200 dark:hover:bg-white dark:hover:text-slate-900 text-slate-800 cursor-pointer active:scale-95'
             }`}
           >
-            {isAdded ? <Check size={16} /> : <ShoppingCart size={16} />}
-            <span className="hidden sm:inline">{isAdded ? 'Додано' : 'Купити'}</span>
+            {isOutOfStock ? (
+              <span className="text-[11px]">Немає</span>
+            ) : (
+              <>
+                {isAdded ? <Check size={16} /> : <ShoppingCart size={16} />}
+                <span className="hidden sm:inline">{isAdded ? 'Додано' : 'Купити'}</span>
+              </>
+            )}
           </button>
         </div>
       </div>

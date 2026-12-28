@@ -117,6 +117,11 @@ export const CheckoutPage: React.FC = () => {
           setLoading(false);
           return;
         }
+        if (typeof current.stock === 'number' && Number.isFinite(current.stock) && current.stock <= 0) {
+          setNotice('Товар «' + item.name + '» наразі закінчився на складі. Видаліть його з кошика або уточніть поставку за телефоном +380 68 918 0637.');
+          setLoading(false);
+          return;
+        }
         prices[String(item.id)] = current.price;
       }
       if (items.some(item => prices[String(item.id)] !== item.price)) {
@@ -148,10 +153,17 @@ export const CheckoutPage: React.FC = () => {
       .filter(Boolean)
       .join('\n');
 
-    const generatedOrderId = Date.now();
+    // Keep items payload compact and valid JSON well under the 20KB Firestore rule limit
+    const compactItems = items.map(i => ({
+      id: i.id,
+      name: String(i.name || '').slice(0, 160),
+      price: Number(i.price) || 0,
+      quantity: Math.max(1, Math.floor(Number(i.quantity) || 1)),
+      image: typeof i.image === 'string' && !i.image.startsWith('data:') ? i.image.slice(0, 500) : '',
+    }));
 
     const orderPayload = {
-      items: JSON.stringify(items),
+      items: JSON.stringify(compactItems),
       total_price: total,
       phone: formData.phone.trim(),
       customer_name: formData.fullName.trim() || 'Клієнт',
@@ -160,14 +172,14 @@ export const CheckoutPage: React.FC = () => {
       user_id: user?.uid || auth.currentUser?.uid || null
     };
 
-    let confirmedId: string | number = generatedOrderId;
+    let confirmedId: string | number | null = null;
 
     try {
       let { data, error } = await supabase.from('orders').insert(orderPayload).select().single();
 
       if (error && error.message && error.message.includes('customer_name')) {
         const fallbackPayload = {
-          items: JSON.stringify(items),
+          items: JSON.stringify(compactItems),
           total_price: total,
           phone: formData.phone.trim(),
           delivery_address: fullDeliveryInfo,
@@ -179,18 +191,29 @@ export const CheckoutPage: React.FC = () => {
         error = retryResult.error;
       }
 
-      if (data && data.id) {
-        confirmedId = data.id;
+      if (error || !data?.id) {
+        throw new Error(error?.message || 'Не вдалося зберегти замовлення в базі даних.');
       }
-    } catch (err) {
-      console.warn('Supabase order creation note:', err);
+
+      confirmedId = data.id;
+    } catch (err: any) {
+      console.error('Order creation failed:', err);
+      triggerHaptic('error');
+      setNotice(
+        'Не вдалося оформити замовлення через тимчасовий збій сервера. Товари збережено у кошику — спробуйте ще раз або зателефонуйте +380 68 918 0637.'
+      );
+      setLoading(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
     }
 
     try {
-      const existing = JSON.parse(localStorage.getItem('local_user_orders') || '[]');
+      const existingRaw = localStorage.getItem('local_user_orders') || '[]';
+      const existing = JSON.parse(existingRaw);
+      const safeExisting = Array.isArray(existing) ? existing : [];
       const newLocalOrder = {
         id: confirmedId,
-        items,
+        items: compactItems,
         total_price: total,
         phone: formData.phone.trim(),
         customer_name: formData.fullName.trim() || 'Клієнт',
@@ -198,7 +221,7 @@ export const CheckoutPage: React.FC = () => {
         status: 'pending',
         created_at: new Date().toISOString()
       };
-      localStorage.setItem('local_user_orders', JSON.stringify([newLocalOrder, ...existing]));
+      localStorage.setItem('local_user_orders', JSON.stringify([newLocalOrder, ...safeExisting].slice(0, 50)));
     } catch (err) {
       console.error(err);
     }
@@ -328,7 +351,7 @@ export const CheckoutPage: React.FC = () => {
                     type="text"
                     autoComplete="name"
                     placeholder="Наприклад: Іван Мельник"
-                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
+                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
                     value={formData.fullName}
                     onChange={e => setFormData({ ...formData, fullName: e.target.value })}
                   />
@@ -344,7 +367,7 @@ export const CheckoutPage: React.FC = () => {
                     inputMode="tel"
                     autoComplete="tel"
                     placeholder="+380 67 123 45 67"
-                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
+                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
                     value={formData.phone}
                     onChange={e => setFormData({ ...formData, phone: e.target.value })}
                   />
@@ -456,7 +479,7 @@ export const CheckoutPage: React.FC = () => {
                   <input
                     type="text"
                     placeholder="Уточнення щодо сумісності чи часу дзвінка"
-                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
+                    className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl px-3.5 py-2.5 text-base sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 transition-all"
                     value={formData.comment}
                     onChange={e => setFormData({ ...formData, comment: e.target.value })}
                   />

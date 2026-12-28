@@ -198,8 +198,27 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   });
 }
 
-// Circuit breaker: if Firebase Storage is unavailable/CORS-blocked, skip repeated timeouts for 10 min
+// Circuit breaker: only trip on hard permission/CORS errors or 3 consecutive failures (not a single slow upload)
 let firebaseStorageUnavailableUntil = 0;
+let consecutiveStorageFailures = 0;
+
+function recordStorageUploadFailure(err: unknown) {
+  const msg = String((err as any)?.code || (err as any)?.message || err || '').toLowerCase();
+  const isHardBlock =
+    msg.includes('unauthorized') ||
+    msg.includes('permission') ||
+    msg.includes('cors') ||
+    msg.includes('bucket-not-found');
+  consecutiveStorageFailures += 1;
+  if (isHardBlock || consecutiveStorageFailures >= 3) {
+    firebaseStorageUnavailableUntil = Date.now() + 5 * 60 * 1000;
+  }
+}
+
+function recordStorageUploadSuccess() {
+  consecutiveStorageFailures = 0;
+  firebaseStorageUnavailableUntil = 0;
+}
 
 /**
  * Compresses an uploaded image file, hashes its content to prevent duplicate files,
@@ -232,12 +251,13 @@ export async function uploadProcessedProductImage(
           contentType: 'image/jpeg',
           cacheControl: 'public,max-age=31536000',
         }),
-        3000,
+        12000,
         'Firebase Storage upload'
       );
 
-      const downloadUrl = await withTimeout(getDownloadURL(storageRef), 2500, 'Firebase Storage URL');
+      const downloadUrl = await withTimeout(getDownloadURL(storageRef), 6000, 'Firebase Storage URL');
       if (downloadUrl) {
+        recordStorageUploadSuccess();
         return {
           url: downloadUrl,
           source: 'firebase-storage',
@@ -248,16 +268,16 @@ export async function uploadProcessedProductImage(
         };
       }
     } catch (storageErr) {
-      firebaseStorageUnavailableUntil = Date.now() + 10 * 60 * 1000;
-      console.warn('Firebase Storage unavailable/blocked, switching to instant compact inline fallback:', storageErr);
+      recordStorageUploadFailure(storageErr);
+      console.warn('Firebase Storage unavailable/blocked, switching to compact inline fallback:', storageErr);
     }
   }
 
-  // Compact Firestore-safe fallback (< 220 KB)
+  // Compact Firestore-safe fallback (< 160 KB)
   onStageChange?.('optimizing');
   let fallback = hq;
-  if (fallback.dataUrl.length > 240_000) {
-    fallback = await compressFileToCanvas(file, { maxDim: 760, quality: 0.7 });
+  if (fallback.dataUrl.length > 160_000) {
+    fallback = await compressFileToCanvas(file, { maxDim: 720, quality: 0.68 });
   }
 
   return {
@@ -367,12 +387,13 @@ export async function processDataUrlToProductImage(
           contentType: 'image/jpeg',
           cacheControl: 'public,max-age=31536000',
         }),
-        2800,
+        12000,
         'Firebase Storage upload'
       );
 
-      const downloadUrl = await withTimeout(getDownloadURL(storageRef), 2200, 'Firebase Storage URL');
+      const downloadUrl = await withTimeout(getDownloadURL(storageRef), 6000, 'Firebase Storage URL');
       if (downloadUrl) {
+        recordStorageUploadSuccess();
         return {
           url: downloadUrl,
           source: 'firebase-storage',
@@ -383,15 +404,15 @@ export async function processDataUrlToProductImage(
         };
       }
     } catch (storageErr) {
-      firebaseStorageUnavailableUntil = Date.now() + 10 * 60 * 1000;
-      console.warn('Firebase Storage unavailable/blocked, switching to instant compact inline fallback:', storageErr);
+      recordStorageUploadFailure(storageErr);
+      console.warn('Firebase Storage unavailable/blocked, switching to compact inline fallback:', storageErr);
     }
   }
 
   onStageChange?.('optimizing');
   let fallback = hq;
-  if (fallback.dataUrl.length > 220_000) {
-    fallback = await compressDataUrlToCanvas(sourceDataUrl, { maxDim: 680, quality: 0.68 });
+  if (fallback.dataUrl.length > 160_000) {
+    fallback = await compressDataUrlToCanvas(sourceDataUrl, { maxDim: 680, quality: 0.66 });
   }
 
   return {

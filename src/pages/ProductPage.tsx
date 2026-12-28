@@ -80,21 +80,34 @@ const ProductPage: React.FC = () => {
   }, [id]);
 
   useEffect(() => {
+    if (!loading && !product) {
+      updatePageMeta({
+        title: 'Товар не знайдено — Autoplamb',
+        description: 'Запитаний товар не знайдено або видалено з каталогу Autoplamb.',
+        noindex: true,
+      });
+      setProductStructuredData();
+      return;
+    }
     if (!product || String(product.id) !== id) return;
     const cleanDesc = (product.description || '').replace(/\s+/g, ' ').trim();
     const metaDesc = cleanDesc
       ? `${product.name} — ${product.price} ₴. ${cleanDesc.slice(0, 115)}`
       : `Купити ${product.name} за ціною ${product.price} ₴ в магазині Autoplamb. Доставка Новою Поштою по Україні, оплата при отриманні.`;
-    // Do not advertise generic category fallback pictures as actual product photos.
+    // Do not advertise generic local category fallback pictures as actual product photos,
+    // while allowing real sanitized external product photos (e.g., Prom/Firebase Storage) and approved photos.
     const gallery = getSanitizedProductGallery(product);
     const rawImages = (product.image || product.image_url || '').split(/,(?=\s*(?:https?:|data:|\/))/i).map(url => url.trim());
-    const image = (isSpecsPhotoApproved(product.specs) || isSpecsPhotoManual(product.specs))
-      ? gallery.find(url => rawImages.includes(url)) : undefined;
+    const hasApprovedPhoto = isSpecsPhotoApproved(product.specs) || isSpecsPhotoManual(product.specs);
+    const firstRealRemotePhoto = gallery.find(url => /^https?:\/\//i.test(url) && rawImages.includes(url));
+    const image = hasApprovedPhoto
+      ? gallery.find(url => rawImages.includes(url))
+      : firstRealRemotePhoto;
     const canonicalPath = `/product/${encodeURIComponent(String(product.id))}`;
     updatePageMeta({ title: `${product.name} — купити в Autoplamb`, description: metaDesc, canonicalPath, ogType: 'product', ogImage: image });
     setProductStructuredData({ ...product, image });
     return () => setProductStructuredData();
-  }, [id, product]);
+  }, [id, loading, product]);
 
   if (loading) {
     return (
@@ -121,6 +134,7 @@ const ProductPage: React.FC = () => {
 
   const images = getSanitizedProductGallery(product);
   const wishlisted = isInWishlist(product.id);
+  const isOutOfStock = typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock <= 0;
 
   const handleMainImageError = (e: React.SyntheticEvent<HTMLImageElement>) => {
     const fallback = getCuratedFallback(
@@ -338,19 +352,25 @@ const ProductPage: React.FC = () => {
               <div className="hidden sm:flex flex-row gap-3">
                 <button
                   type="button"
+                  disabled={isOutOfStock}
                   onClick={() => {
+                    if (isOutOfStock) return;
                     triggerHaptic('medium');
                     addItem(product);
                     setIsAdded(true);
                     setTimeout(() => setIsAdded(false), 1800);
                   }}
-                  className={`flex-1 min-h-[48px] py-3.5 rounded-xl font-bold text-sm sm:text-base shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                    isAdded
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white'
+                  className={`flex-1 min-h-[48px] py-3.5 rounded-xl font-bold text-sm sm:text-base shadow-sm transition-all flex items-center justify-center gap-2 ${
+                    isOutOfStock
+                      ? 'bg-slate-200 dark:bg-zinc-800 text-slate-500 dark:text-zinc-500 cursor-not-allowed'
+                      : isAdded
+                      ? 'bg-emerald-600 text-white cursor-pointer'
+                      : 'bg-blue-600 hover:bg-blue-700 active:scale-[0.98] text-white cursor-pointer'
                   }`}
                 >
-                  {isAdded ? (
+                  {isOutOfStock ? (
+                    <span>Немає в наявності</span>
+                  ) : isAdded ? (
                     <>
                       <Check size={18} />
                       <span>Додано до кошика!</span>
@@ -362,16 +382,18 @@ const ProductPage: React.FC = () => {
                     </>
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    addItem(product);
-                    navigate('/checkout');
-                  }}
-                  className="flex-1 min-h-[48px] bg-slate-900 hover:bg-slate-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white py-3.5 rounded-xl font-bold text-sm sm:text-base active:scale-[0.98] transition-all cursor-pointer"
-                >
-                  Купити зараз
-                </button>
+                {!isOutOfStock && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addItem(product);
+                      navigate('/checkout');
+                    }}
+                    className="flex-1 min-h-[48px] bg-slate-900 hover:bg-slate-800 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-white py-3.5 rounded-xl font-bold text-sm sm:text-base active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    Купити зараз
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -385,31 +407,39 @@ const ProductPage: React.FC = () => {
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  triggerHaptic('medium');
-                  addItem(product);
-                  setIsAdded(true);
-                  setTimeout(() => setIsAdded(false), 1800);
-                }}
-                className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  isAdded ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white active:scale-95'
-                }`}
-              >
-                {isAdded ? <Check size={16} /> : <ShoppingCart size={16} />}
-                <span>{isAdded ? 'Додано' : 'У кошик'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  addItem(product);
-                  navigate('/checkout');
-                }}
-                className="min-h-[44px] px-4 py-2 bg-slate-900 dark:bg-zinc-800 text-white rounded-xl text-xs font-bold active:scale-95 transition-all cursor-pointer"
-              >
-                Купити
-              </button>
+              {isOutOfStock ? (
+                <span className="min-h-[44px] px-4 py-2 bg-slate-200 dark:bg-zinc-800 text-slate-500 dark:text-zinc-400 rounded-xl text-xs font-bold inline-flex items-center">
+                  Немає в наявності
+                </span>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      triggerHaptic('medium');
+                      addItem(product);
+                      setIsAdded(true);
+                      setTimeout(() => setIsAdded(false), 1800);
+                    }}
+                    className={`min-h-[44px] px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                      isAdded ? 'bg-emerald-600 text-white' : 'bg-blue-600 text-white active:scale-95'
+                    }`}
+                  >
+                    {isAdded ? <Check size={16} /> : <ShoppingCart size={16} />}
+                    <span>{isAdded ? 'Додано' : 'У кошик'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      addItem(product);
+                      navigate('/checkout');
+                    }}
+                    className="min-h-[44px] px-4 py-2 bg-slate-900 dark:bg-zinc-800 text-white rounded-xl text-xs font-bold active:scale-95 transition-all cursor-pointer"
+                  >
+                    Купити
+                  </button>
+                </>
+              )}
             </div>
           </div>
 

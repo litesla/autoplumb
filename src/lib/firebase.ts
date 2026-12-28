@@ -152,10 +152,6 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-if (typeof window !== 'undefined') {
-  testConnection();
-}
-
 export async function getAdminAuthHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) return {};

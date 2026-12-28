@@ -432,7 +432,7 @@ export const Auth: React.FC = () => {
                     value={telegramUsernameInput}
                     onChange={(e) => setTelegramUsernameInput(e.target.value)}
                     placeholder="username"
-                    className="w-full pl-8 pr-3 py-2.5 bg-white dark:bg-gray-800 border border-sky-300 dark:border-sky-800 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#229ED9]/30 dark:text-white"
+                    className="w-full pl-8 pr-3 py-2.5 bg-white dark:bg-gray-800 border border-sky-300 dark:border-sky-800 rounded-xl text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#229ED9]/30 dark:text-white"
                   />
                 </div>
                 <button
@@ -499,7 +499,7 @@ export const Auth: React.FC = () => {
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Олександр Коваленко"
-                  className="w-full pl-11 pr-4 py-3.5 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm text-gray-900 dark:text-white transition-all"
+                  className="w-full pl-11 pr-4 py-3.5 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-base sm:text-sm text-gray-900 dark:text-white transition-all"
                 />
               </div>
             </div>
@@ -517,7 +517,7 @@ export const Auth: React.FC = () => {
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="client@autoplumb.com.ua"
                 required
-                className="w-full pl-11 pr-4 py-3.5 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm text-gray-900 dark:text-white transition-all"
+                className="w-full pl-11 pr-4 py-3.5 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-base sm:text-sm text-gray-900 dark:text-white transition-all"
               />
             </div>
           </div>
@@ -535,7 +535,7 @@ export const Auth: React.FC = () => {
                 placeholder={isLogin ? 'Введіть пароль' : 'Мінімум 6 символів'}
                 required
                 minLength={6}
-                className="w-full pl-11 pr-11 py-3.5 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-sm text-gray-900 dark:text-white transition-all"
+                className="w-full pl-11 pr-11 py-3.5 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-2xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 text-base sm:text-sm text-gray-900 dark:text-white transition-all"
               />
               <button
                 type="button"

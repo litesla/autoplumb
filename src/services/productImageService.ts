@@ -80,12 +80,9 @@ export const LEGACY_EXTERNAL_STOCK_DOMAINS = [
   'ssl-images-amazon.com',
   'ebayimg.com',
   'alicdn.com',
-  'rozetka.com.ua',
-  'prom.ua',
   'olx.ua',
   'glotr.uz',
   'water-mix.com.ua',
-  'cdn.27.ua',
   'flash-led.com.ua',
   'expert-toolstore.com',
   'batteriesontheweb.co.uk',
@@ -798,7 +795,11 @@ export function isWatermarkedOrBadPhoto(url: string, productName: string = ''): 
     nameLower.includes('моторчик') ||
     nameLower.includes('мо-стек')
   ) {
-    if (!cleanUrl.includes('heater_blower_motor') && !cleanUrl.includes('water_pump') && !cleanUrl.includes('firebasestorage')) {
+    if (
+      cleanUrl.startsWith('/images/') &&
+      !cleanUrl.includes('heater_blower_motor') &&
+      !cleanUrl.includes('water_pump')
+    ) {
       return true;
     }
   }

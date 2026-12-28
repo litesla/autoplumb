@@ -12,17 +12,23 @@ interface WishlistContextType {
 const WishlistContext = createContext<WishlistContextType | undefined>(undefined);
 
 export const WishlistProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [wishlist, setWishlist] = useState<Product[]>([]);
-
-  useEffect(() => {
-    const savedWishlist = localStorage.getItem('wishlist');
-    if (savedWishlist) {
-      setWishlist(JSON.parse(savedWishlist));
+  const [wishlist, setWishlist] = useState<Product[]>(() => {
+    try {
+      const savedWishlist = localStorage.getItem('wishlist');
+      if (!savedWishlist) return [];
+      const parsed = JSON.parse(savedWishlist);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
     }
-  }, []);
+  });
 
   useEffect(() => {
-    localStorage.setItem('wishlist', JSON.stringify(wishlist));
+    try {
+      localStorage.setItem('wishlist', JSON.stringify(wishlist));
+    } catch {
+      // Ignore storage quota errors
+    }
   }, [wishlist]);
 
   const addToWishlist = (product: Product) => {

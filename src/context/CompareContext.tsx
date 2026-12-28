@@ -13,17 +13,23 @@ interface CompareContextType {
 const CompareContext = createContext<CompareContextType | undefined>(undefined);
 
 export const CompareProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [compareList, setCompareList] = useState<Product[]>([]);
-
-  useEffect(() => {
-    const savedCompare = localStorage.getItem('compareList');
-    if (savedCompare) {
-      setCompareList(JSON.parse(savedCompare));
+  const [compareList, setCompareList] = useState<Product[]>(() => {
+    try {
+      const savedCompare = localStorage.getItem('compareList');
+      if (!savedCompare) return [];
+      const parsed = JSON.parse(savedCompare);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
     }
-  }, []);
+  });
 
   useEffect(() => {
-    localStorage.setItem('compareList', JSON.stringify(compareList));
+    try {
+      localStorage.setItem('compareList', JSON.stringify(compareList));
+    } catch {
+      // Ignore storage quota errors
+    }
   }, [compareList]);
 
   const addToCompare = (product: Product) => {

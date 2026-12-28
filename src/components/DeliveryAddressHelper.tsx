@@ -307,7 +307,7 @@ export const DeliveryAddressHelper: React.FC<DeliveryAddressHelperProps> = ({
             type="text"
             autoComplete="off"
             placeholder="Почніть вводити місто або село (напр. Київ, Вінниця)..."
-            className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl pl-10 pr-16 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+            className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl pl-10 pr-16 py-2.5 text-base sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
             value={city}
             onFocus={() => setIsCityOpen(true)}
             onKeyDown={handleCityKeyDown}
@@ -491,7 +491,7 @@ export const DeliveryAddressHelper: React.FC<DeliveryAddressHelperProps> = ({
                   ? 'Введіть № відділення, вулицю або оберіть зі списку...'
                   : 'Введіть поштовий індекс (напр. 01001) або вулицю...'
             }
-            className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl pl-10 pr-16 py-2.5 text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
+            className="w-full min-h-[44px] bg-slate-50 dark:bg-[#111318] border border-slate-200 dark:border-zinc-700/80 rounded-xl pl-10 pr-16 py-2.5 text-base sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 transition-all"
             value={address}
             onFocus={() => {
               if (hasCity) setIsBranchOpen(true);

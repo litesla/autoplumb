@@ -81,6 +81,8 @@ function normalizeDoc(table: string, id: string, raw: Record<string, any>): any 
 
   if (table === 'products') {
     const img = base.image_url || base.image || '';
+    const createdAtIso = base.created_at || toIsoString(raw.createdAt) || new Date().toISOString();
+    const createdMs = Date.parse(createdAtIso);
     return {
       ...base,
       image: img,
@@ -92,7 +94,8 @@ function normalizeDoc(table: string, id: string, raw: Record<string, any>): any 
       article: base.article ?? '',
       category: base.category ?? '',
       description: base.description ?? '',
-      created_at: base.created_at || toIsoString(raw.createdAt) || new Date().toISOString(),
+      created_at: createdAtIso,
+      _createdMs: Number.isFinite(createdMs) ? createdMs : 0,
     };
   }
 
@@ -242,6 +245,9 @@ async function writeIdbCatalog(items: any[], key = CATALOG_CACHE_KEY): Promise<v
 
 export async function invalidateProductsCache(): Promise<void> {
   liveProductCache.clear();
+  facetsCache.clear();
+  publicCatalog = null;
+  publicCatalogCheckedAt = 0;
   memoryProducts = null;
   memoryProductsTimestamp = 0;
   cachedCountValue = null;
@@ -329,14 +335,69 @@ const initialContent = [
       maintenanceMode: false,
       techBannerMode: false,
       storeName: 'Autoplamb',
-      phone: '+38 (067) 123-45-67',
+      phone: '+380 68 918 0637',
       supportEmail: 'support@autoplumb.ua',
       notifications: true,
-      address: 'Київ, вул. Автотранспортна, 12',
+      address: 'Сквира, Київська область, Україна',
     },
     created_at: new Date().toISOString(),
   },
 ];
+
+const SITE_SETTINGS_SESSION_KEY = `autoplamb_site_settings_v1_${firebaseConfig.projectId}`;
+const SITE_SETTINGS_TTL_MS = 5 * 60 * 1000;
+let siteSettingsCache: { value: Record<string, any>; ts: number } | null = null;
+let siteSettingsInFlight: Promise<Record<string, any>> | null = null;
+
+/**
+ * Shared cached loader for storefront settings (`maintenanceMode`, `techBannerMode`, etc.).
+ * Prevents App.tsx and MaintenanceBanner.tsx from triggering 4 redundant Firestore reads + 2 onSnapshot listeners per page load.
+ */
+export async function getSiteSettings(force = false): Promise<Record<string, any>> {
+  const defaultVal = initialContent[0].value;
+  const now = Date.now();
+
+  if (!force && siteSettingsCache && now - siteSettingsCache.ts < SITE_SETTINGS_TTL_MS) {
+    return siteSettingsCache.value;
+  }
+
+  if (!force && typeof window !== 'undefined') {
+    try {
+      const raw = sessionStorage.getItem(SITE_SETTINGS_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.value && typeof parsed.ts === 'number' && now - parsed.ts < SITE_SETTINGS_TTL_MS) {
+          siteSettingsCache = { value: parsed.value, ts: parsed.ts };
+          return parsed.value;
+        }
+      }
+    } catch {}
+  }
+
+  if (!force && siteSettingsInFlight) return siteSettingsInFlight;
+
+  siteSettingsInFlight = (async () => {
+    try {
+      const docSnap = await getDoc(doc(db, 'content', 'settings'));
+      const val = docSnap.exists() ? normalizeDoc('content', docSnap.id, docSnap.data()).value : defaultVal;
+      const merged = { ...defaultVal, ...(val || {}) };
+      siteSettingsCache = { value: merged, ts: Date.now() };
+      if (typeof window !== 'undefined') {
+        try {
+          sessionStorage.setItem(SITE_SETTINGS_SESSION_KEY, JSON.stringify(siteSettingsCache));
+        } catch {}
+      }
+      return merged;
+    } catch (err) {
+      notifyQuotaIfNeeded(err);
+      return siteSettingsCache?.value || defaultVal;
+    } finally {
+      siteSettingsInFlight = null;
+    }
+  })();
+
+  return siteSettingsInFlight;
+}
 
 const initialBlog = fallbackBlogPosts.map((b, idx) => ({
   ...b,
@@ -362,6 +423,14 @@ function notifyQuotaIfNeeded(err: any) {
 }
 
 function emitDbChange(table: string, data: any[]) {
+  if (table === 'content' && Array.isArray(data) && data[0]?.value) {
+    siteSettingsCache = { value: data[0].value, ts: Date.now() };
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.setItem(SITE_SETTINGS_SESSION_KEY, JSON.stringify(siteSettingsCache));
+      } catch {}
+    }
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('autoplumb_db_change', { detail: { table, data } }));
   }
@@ -369,42 +438,150 @@ function emitDbChange(table: string, data: any[]) {
 
 // ==================== Shared public catalog ====================
 
-// The daily generator publishes only public listing fields to Netlify. No Firestore
-// collection reads are needed for public listing/filter/sort/search/pagination.
+export interface CatalogFacets {
+  categories: Array<{ name: string; count: number }>;
+  brands: string[];
+  totalCount: number;
+}
+
+const facetsCache = new Map<string, { source: any[]; facets: CatalogFacets }>();
+const ukCollator = typeof Intl !== 'undefined' ? new Intl.Collator('uk', { sensitivity: 'base' }) : null;
+
+// The daily generator publishes only public listing fields to /catalog-snapshot.json.
+// Works on any storefront domain (Netlify subdomain, custom domain, preview, or local dev)
+// so visitors never trigger full-collection Firestore reads.
 function useSharedPublicCatalog(): boolean {
   return typeof window !== 'undefined' &&
-    window.location.hostname === 'autoplamb.netlify.app' &&
-    firebaseConfig.projectId === 'autooo-26b7e' &&
     !/^\/admin(?:\/|$)/.test(window.location.pathname) &&
     !hasCustomSupabaseConfig();
 }
 
+let publicCatalogBackgroundRefresh: Promise<void> | null = null;
+
+async function fetchPublicSnapshotFromNetwork(): Promise<any[] | null> {
+  const response = await fetch('/catalog-snapshot.json', { signal: AbortSignal.timeout(20000) });
+  if (!response.ok || !response.headers.get('content-type')?.includes('json')) {
+    throw new Error('Catalog snapshot unavailable');
+  }
+  const payload = await response.json();
+  if (
+    payload?.version !== 1 ||
+    !Array.isArray(payload.items) ||
+    !payload.items.length ||
+    payload.items.some((item: any) => !item || typeof item.id !== 'string' || !item.id)
+  ) {
+    throw new Error('Invalid catalog snapshot');
+  }
+  const normalized = payload.items.map((item: any) => normalizeDoc('products', item.id, item));
+  publicCatalog = normalized;
+  publicCatalogCheckedAt = Date.now();
+  facetsCache.clear();
+  // Persist to IndexedDB asynchronously so first render is never blocked by IDB structured clone
+  writeIdbCatalog(normalized, PUBLIC_CACHE_KEY).catch(() => {});
+  return normalized;
+}
+
 async function getPublicCatalog(): Promise<any[] | null> {
-  if (publicCatalogCheckedAt && Date.now() - publicCatalogCheckedAt < PUBLIC_REFRESH_MS) return publicCatalog;
+  if (publicCatalog && publicCatalogCheckedAt && Date.now() - publicCatalogCheckedAt < PUBLIC_REFRESH_MS) {
+    return publicCatalog;
+  }
   if (publicCatalogRequest) return publicCatalogRequest;
+
   publicCatalogRequest = (async () => {
     try {
-      const response = await fetch('/catalog-snapshot.json', { signal: AbortSignal.timeout(20000) });
-      if (!response.ok || !response.headers.get('content-type')?.includes('json')) throw new Error('Catalog snapshot unavailable');
-      const payload = await response.json();
-      if (payload?.version !== 1 || !Array.isArray(payload.items) || !payload.items.length ||
-          payload.items.some((item: any) => !item || typeof item.id !== 'string' || !item.id)) {
-        throw new Error('Invalid catalog snapshot');
+      // Cache-first (Stale-While-Revalidate): return IndexedDB snapshot immediately on repeat visits
+      if (!publicCatalog) {
+        const cached = await readIdbCatalog(PUBLIC_CACHE_KEY);
+        if (cached?.items?.length) {
+          publicCatalog = cached.items;
+          publicCatalogCheckedAt = cached.updatedAt || Date.now();
+          facetsCache.clear();
+
+          // Revalidate silently in the background if older than PUBLIC_REFRESH_MS
+          if (Date.now() - cached.updatedAt >= PUBLIC_REFRESH_MS && !publicCatalogBackgroundRefresh) {
+            publicCatalogBackgroundRefresh = fetchPublicSnapshotFromNetwork()
+              .then(() => undefined)
+              .catch(() => undefined)
+              .finally(() => {
+                publicCatalogBackgroundRefresh = null;
+              });
+          }
+          return publicCatalog;
+        }
       }
-      publicCatalog = payload.items.map((item: any) => normalizeDoc('products', item.id, item));
-      await writeIdbCatalog(publicCatalog, PUBLIC_CACHE_KEY);
+
+      return await fetchPublicSnapshotFromNetwork();
     } catch {
       // A failed refresh must not erase real saved products or force every visitor
       // to read the entire database. Old cache may be shown; checkout checks live prices.
-      const cached = await readIdbCatalog(PUBLIC_CACHE_KEY) || await readIdbCatalog();
-      if (!publicCatalog && cached?.items?.length) publicCatalog = cached.items;
-    } finally {
+      const cached = (await readIdbCatalog(PUBLIC_CACHE_KEY)) || (await readIdbCatalog());
+      if (!publicCatalog && cached?.items?.length) {
+        publicCatalog = cached.items;
+      }
       publicCatalogCheckedAt = Date.now();
+      return publicCatalog;
+    } finally {
       publicCatalogRequest = null;
     }
-    return publicCatalog;
   })();
+
   return publicCatalogRequest;
+}
+
+/**
+ * Returns real categories (sorted by product count desc) and brands for the active storefront mode
+ * directly from the shared catalog snapshot / cache with zero extra Firestore reads.
+ */
+export async function getCatalogFacets(mode?: 'auto' | 'plumbing'): Promise<CatalogFacets> {
+  const key = mode || 'all';
+  let source: any[] = [];
+  if (useSharedPublicCatalog()) {
+    source = (await getPublicCatalog()) || [];
+  } else if (memoryProducts?.length) {
+    source = memoryProducts;
+  } else {
+    const idb = await readIdbCatalog(PUBLIC_CACHE_KEY) || await readIdbCatalog();
+    source = idb?.items || [];
+  }
+
+  const cached = facetsCache.get(key);
+  if (cached && cached.source === source) {
+    return cached.facets;
+  }
+
+  const catCounts = new Map<string, number>();
+  const brandSet = new Set<string>();
+  let totalCount = 0;
+
+  for (const item of source) {
+    if (mode && (item.type || 'auto') !== mode) continue;
+    totalCount++;
+
+    const cat = typeof item.category === 'string' ? item.category.trim() : '';
+    if (cat && cat.length >= 2) {
+      catCounts.set(cat, (catCounts.get(cat) || 0) + 1);
+    }
+
+    const brand = typeof item.brand === 'string' ? item.brand.trim() : '';
+    if (
+      brand &&
+      brand.length >= 2 &&
+      !/^[-—–._/\\]+$/.test(brand) &&
+      !/^(?:немає|без бренду|null|undefined)$/i.test(brand)
+    ) {
+      brandSet.add(brand);
+    }
+  }
+
+  const categories = Array.from(catCounts.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || (ukCollator ? ukCollator.compare(a.name, b.name) : a.name.localeCompare(b.name)));
+
+  const brands = Array.from(brandSet).sort((a, b) => (ukCollator ? ukCollator.compare(a, b) : a.localeCompare(b)));
+
+  const facets: CatalogFacets = { categories, brands, totalCount };
+  facetsCache.set(key, { source, facets });
+  return facets;
 }
 
 /** Read one actual product from Firestore; shared listing snapshots never validate purchases. */
@@ -526,6 +703,11 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
     if (idFilter && filters.length === 1) {
       const targetId = decodeURIComponent(idFilter.rawVal);
       if (useSharedPublicCatalog()) {
+        const snapshot = await getPublicCatalog();
+        if (snapshot) {
+          const fromSnapshot = snapshot.find((p) => String(p.id) === targetId);
+          if (fromSnapshot) return [fromSnapshot];
+        }
         const item = await fetchLiveProduct(targetId);
         return item ? [item] : [];
       }
@@ -946,8 +1128,28 @@ async function executeFirestoreQuery(
       if (table === 'orders') {
         const results: any[] = [];
         for (const raw of newItems) {
-          const itemsStr = typeof raw.items === 'string' ? raw.items : JSON.stringify(raw.items || []);
-          const safeItemsStr = itemsStr.length >= 19900 ? itemsStr.slice(0, 19900) : itemsStr;
+          let safeItemsStr = typeof raw.items === 'string' ? raw.items : JSON.stringify(raw.items || []);
+          if (safeItemsStr.length >= 19900) {
+            try {
+              const parsed = typeof raw.items === 'string' ? JSON.parse(raw.items) : raw.items;
+              if (Array.isArray(parsed)) {
+                const compact = parsed.map((i: any) => ({
+                  id: i?.id,
+                  name: String(i?.name || '').slice(0, 80),
+                  price: Number(i?.price) || 0,
+                  quantity: Math.max(1, Math.floor(Number(i?.quantity) || 1)),
+                }));
+                let serialized = JSON.stringify(compact);
+                while (serialized.length >= 19900 && compact.length > 1) {
+                  compact.pop();
+                  serialized = JSON.stringify(compact);
+                }
+                safeItemsStr = serialized;
+              }
+            } catch {
+              safeItemsStr = '[]';
+            }
+          }
           const firestorePayload: Record<string, any> = {
             items: safeItemsStr,
             total_price: Number(raw.total_price || 0),
@@ -1445,6 +1647,11 @@ async function executeFirestoreQuery(
 
     items.sort((a, b) => {
       for (const spec of orderSpecs) {
+        if (spec.col === 'created_at' && typeof a._createdMs === 'number' && typeof b._createdMs === 'number') {
+          const cmp = a._createdMs - b._createdMs;
+          if (cmp !== 0) return spec.isDesc ? -cmp : cmp;
+          continue;
+        }
         const valA = a[spec.col];
         const valB = b[spec.col];
         if (valA === valB) continue;
@@ -1453,8 +1660,10 @@ async function executeFirestoreQuery(
         let cmp = 0;
         if (typeof valA === 'number' && typeof valB === 'number') {
           cmp = valA - valB;
+        } else if (ukCollator) {
+          cmp = ukCollator.compare(String(valA), String(valB));
         } else {
-          cmp = String(valA).localeCompare(String(valB));
+          cmp = String(valA) < String(valB) ? -1 : String(valA) > String(valB) ? 1 : 0;
         }
         if (cmp !== 0) return spec.isDesc ? -cmp : cmp;
       }

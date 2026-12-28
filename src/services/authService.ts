@@ -38,15 +38,51 @@ const CURRENT_USER_STORAGE_KEY = 'autoplumb_current_user';
 const USERS_REGISTRY_STORAGE_KEY = 'autoplumb_registered_accounts';
 export const ADMIN_EMAILS = SHARED_ADMIN_EMAILS;
 
-// Simple reversible hash for client-side local account persistence
-function simpleHash(str: string): string {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash |= 0;
+// One-way salted SHA-256 hash for resilient local customer accounts (never stores reversible password bytes)
+async function hashPasswordSecure(password: string, salt: string): Promise<string> {
+  const input = `${salt}::${password}`;
+  try {
+    if (typeof crypto !== 'undefined' && crypto.subtle) {
+      const data = new TextEncoder().encode(input);
+      const digest = await crypto.subtle.digest('SHA-256', data);
+      const hex = Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+      return `sha256$${salt}$${hex}`;
+    }
+  } catch {
+    // Fallback below if WebCrypto is unavailable
   }
-  return 'hp_' + Math.abs(hash).toString(36) + '_' + btoa(encodeURIComponent(str).slice(0, 16));
+  let h1 = 0xdeadbeef ^ salt.length;
+  let h2 = 0x41c6ce57 ^ password.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `fnv$${salt}$${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
+}
+
+async function verifyPasswordHash(password: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return false;
+  if (storedHash.startsWith('sha256$') || storedHash.startsWith('fnv$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 3) return false;
+    const computed = await hashPasswordSecure(password, parts[1]);
+    return computed === storedHash;
+  }
+  return false;
+}
+
+function generateSalt(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
 }
 
 const memoryStore = new Map<string, string>();
@@ -198,10 +234,11 @@ export const authService = {
     }
 
     const newUid = 'usr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    const passwordHash = await hashPasswordSecure(cleanPassword, generateSalt());
     const newAccount: StoredUserAccount = {
       uid: newUid,
       email: cleanEmail,
-      passwordHash: simpleHash(cleanPassword),
+      passwordHash,
       displayName,
       role: 'customer',
       createdAt: new Date().toISOString()
@@ -264,9 +301,8 @@ export const authService = {
     const found = accounts.find(a => a.email.toLowerCase() === cleanEmail);
 
     if (found) {
-      // Check password hash
-      const expectedHash = simpleHash(cleanPassword);
-      if (found.passwordHash && found.passwordHash !== expectedHash) {
+      const isValid = await verifyPasswordHash(cleanPassword, found.passwordHash);
+      if (!isValid) {
         throw new Error('Невірний пароль. Будь ласка, перевірте правильність написання паролю.');
       }
 
@@ -309,7 +345,7 @@ export const authService = {
     return appUser;
   },
 
-  async loginWithTelegram(customTgUser?: Partial<TelegramUser>): Promise<AppUser> {
+  async loginWithTelegram(customTgUser?: Partial<TelegramUser>, options?: { unverifiedWeb?: boolean }): Promise<AppUser> {
     const detected = getTelegramUser();
     const effective: Partial<TelegramUser> = customTgUser || detected || {};
 
@@ -321,7 +357,8 @@ export const authService = {
     const photo = effective.photo_url || null;
 
     const cleanUsername = username.toLowerCase();
-    const uid = `tg_${id}`;
+    // Separate unverified web username sessions from real Telegram Mini App numeric IDs
+    const uid = options?.unverifiedWeb ? `tg_web_${id}` : `tg_${id}`;
     const email = username ? `${cleanUsername}@t.me` : `tg_${id}@telegram.user`;
 
     const appUser: AppUser = {
@@ -329,9 +366,9 @@ export const authService = {
       email,
       displayName: fullName,
       photoURL: photo,
-      emailVerified: true,
+      emailVerified: !options?.unverifiedWeb,
       role: 'customer',
-      telegramId: id,
+      telegramId: options?.unverifiedWeb ? undefined : id,
       telegramUsername: username || undefined,
       authProvider: 'telegram'
     };
@@ -347,19 +384,17 @@ export const authService = {
       throw new Error('Введіть Telegram username або номер');
     }
 
-    // Generate stable ID from username string
-    let hash = 0;
-    for (let i = 0; i < clean.length; i++) {
-      hash = ((hash << 5) - hash) + clean.charCodeAt(i);
-      hash |= 0;
-    }
-    const pseudoId = Math.abs(hash) + 10000000;
+    // Random per-browser guest session ID so entering someone else's @username cannot hijack their profile
+    const randomGuestId = Math.floor(100000000 + Math.random() * 900000000);
 
-    return this.loginWithTelegram({
-      id: pseudoId,
-      username: clean,
-      first_name: displayName?.trim() || clean
-    });
+    return this.loginWithTelegram(
+      {
+        id: randomGuestId,
+        username: clean,
+        first_name: displayName?.trim() || clean
+      },
+      { unverifiedWeb: true }
+    );
   },
 
   async logout(): Promise<void> {
