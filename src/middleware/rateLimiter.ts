@@ -1,4 +1,4 @@
-import { Request, Response, NextFunction } from "express";
+import type { Request, Response, NextFunction } from "express";
 
 interface MemoryStoreItem {
   count: number;
@@ -8,7 +8,7 @@ interface MemoryStoreItem {
 const memoryStore = new Map<string, MemoryStoreItem>();
 
 // Clean up expired entries every 2 minutes
-setInterval(() => {
+const cleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [key, item] of memoryStore.entries()) {
     if (item.resetTime <= now) {
@@ -16,18 +16,21 @@ setInterval(() => {
     }
   }
 }, 2 * 60 * 1000);
+cleanupTimer.unref?.();
 
 export interface RateLimiterOptions {
   windowMs?: number; // default 60,000 ms (1 minute)
   max?: number;      // default 5 requests per window
   message?: string;
   statusCode?: number;
+  prefix?: string;
 }
 
-let upstashRatelimitInstance: any = null;
+const upstashLimiters = new Map<string, any>();
 
-async function getUpstashLimiter(max: number, windowSeconds: number) {
-  if (upstashRatelimitInstance !== null) return upstashRatelimitInstance;
+async function getUpstashLimiter(max: number, windowSeconds: number, prefix: string) {
+  const cacheKey = `${prefix}:${max}:${windowSeconds}`;
+  if (upstashLimiters.has(cacheKey)) return upstashLimiters.get(cacheKey);
 
   const url = process.env.UPSTASH_REDIS_REST_URL;
   const token = process.env.UPSTASH_REDIS_REST_TOKEN;
@@ -37,12 +40,13 @@ async function getUpstashLimiter(max: number, windowSeconds: number) {
       const { Ratelimit } = await import("@upstash/ratelimit");
       const { Redis } = await import("@upstash/redis");
       const redis = new Redis({ url, token });
-      upstashRatelimitInstance = new Ratelimit({
+      const instance = new Ratelimit({
         redis,
         limiter: Ratelimit.slidingWindow(max, `${windowSeconds} s`),
-        prefix: "ratelimit:auth",
+        prefix: `ratelimit:${prefix}`,
       });
-      return upstashRatelimitInstance;
+      upstashLimiters.set(cacheKey, instance);
+      return instance;
     } catch (e) {
       console.warn("Upstash Redis initialization failed, falling back to in-memory rate limiter", e);
     }
@@ -55,26 +59,32 @@ export function createRateLimiter(options: RateLimiterOptions = {}) {
   const max = options.max || 5;
   const message = options.message || "Too many requests, please try again later.";
   const statusCode = options.statusCode || 429;
+  const prefix = options.prefix || "default";
   const windowSeconds = Math.ceil(windowMs / 1000);
 
   return async (req: Request, res: Response, next: NextFunction) => {
-    // Determine client IP
+    // Prioritize trusted edge/platform IP headers before client-spoofable x-forwarded-for
     const forwarded = req.headers["x-forwarded-for"];
+    const forwardedIp = typeof forwarded === "string"
+      ? forwarded.split(",")[0]
+      : Array.isArray(forwarded)
+        ? forwarded[0]
+        : null;
     const ip = (
-      (typeof forwarded === "string" ? forwarded.split(",")[0] : Array.isArray(forwarded) ? forwarded[0] : null) ||
       req.headers["x-nf-client-connection-ip"] ||
-      req.headers["client-ip"] ||
+      req.headers["cf-connecting-ip"] ||
       req.ip ||
+      forwardedIp ||
       req.socket.remoteAddress ||
       "127.0.0.1"
     ).toString().trim();
 
     const normalizedPath = req.path.toLowerCase().replace(/\/+$/, "") || "/";
-    const identifier = `${normalizedPath}:${ip}`;
+    const identifier = `${prefix}:${normalizedPath}:${ip}`;
 
     // Try Upstash Redis if configured
     try {
-      const upstash = await getUpstashLimiter(max, windowSeconds);
+      const upstash = await getUpstashLimiter(max, windowSeconds, prefix);
       if (upstash) {
         const { success, limit, remaining, reset } = await upstash.limit(identifier);
         res.setHeader("X-RateLimit-Limit", limit);

@@ -5,10 +5,28 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+export function safeParseOrderItems(raw: unknown): OrderItem[] {
+  if (Array.isArray(raw)) return raw as OrderItem[];
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as OrderItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function triggerFlyToCart(imageSrc: string, clickEvent: React.MouseEvent) {
   if (typeof window === 'undefined') return;
   
-  const cartBtn = document.getElementById('header-cart-btn') || document.querySelector('[data-mobile-cart]');
+  const desktopCart = document.getElementById('header-cart-btn');
+  const mobileCart = document.querySelector('[data-mobile-cart]') as HTMLElement | null;
+  const isVisible = (el: Element | null): el is HTMLElement => {
+    if (!el) return false;
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  const cartBtn = isVisible(desktopCart) ? desktopCart : isVisible(mobileCart) ? mobileCart : null;
   if (!cartBtn) return;
 
   const targetRect = cartBtn.getBoundingClientRect();

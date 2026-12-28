@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
-import { ShopProvider } from './context/ShopContext';
+import React, { useState, lazy, Suspense } from 'react';
+import { BrowserRouter as Router, Routes, Route, useNavigate, Link, useLocation } from 'react-router-dom';
+import { ShopProvider, useShop } from './context/ShopContext';
 import { CartProvider } from './context/CartContext';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { WishlistProvider } from './context/WishlistContext';
 import { CompareProvider } from './context/CompareContext';
 import { Header } from './components/Header';
@@ -10,30 +10,34 @@ import { BrandLogo } from './components/BrandLogo';
 import { CustomerChatWidget } from './components/CustomerChatWidget';
 import { CartDrawer } from './components/CartDrawer';
 import { HomePage } from './pages/HomePage';
-import { AdminPage } from './pages/AdminPage';
-import { CheckoutPage } from './pages/CheckoutPage';
-import { OrderTrackingPage } from './pages/OrderTrackingPage';
-import { LegalPage } from './pages/LegalPage';
-import { Auth } from './pages/Auth';
-import { WishlistPage } from './pages/WishlistPage';
-import { ComparePage } from './pages/ComparePage';
-import { ProfilePage } from './pages/ProfilePage';
-import { BlogPage } from './pages/BlogPage';
-import { ArticlePage } from './pages/ArticlePage';
-import ProductPage from './pages/ProductPage';
-import { NotFoundPage } from './pages/NotFoundPage';
-import { WelcomeModal } from './components/WelcomeModal';
 import { updatePageMeta } from './lib/seo';
-import { useNavigate, Link, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ArrowUp, Package, Settings as SettingsIcon } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { BottomNav } from './components/BottomNav';
 import { MaintenanceBanner } from './components/MaintenanceBanner';
-import { supabase } from './lib/supabaseClient';
+import { getSiteSettings } from './lib/supabaseClient';
 import { getFirestoreConsoleUrl } from './lib/firebase';
-import { useAuth } from './context/AuthContext';
 import { useTelegram } from './hooks/useTelegram';
+
+const AdminPage = lazy(() => import('./pages/AdminPage').then(m => ({ default: m.AdminPage })));
+const CheckoutPage = lazy(() => import('./pages/CheckoutPage').then(m => ({ default: m.CheckoutPage })));
+const OrderTrackingPage = lazy(() => import('./pages/OrderTrackingPage').then(m => ({ default: m.OrderTrackingPage })));
+const LegalPage = lazy(() => import('./pages/LegalPage').then(m => ({ default: m.LegalPage })));
+const Auth = lazy(() => import('./pages/Auth').then(m => ({ default: m.Auth })));
+const WishlistPage = lazy(() => import('./pages/WishlistPage').then(m => ({ default: m.WishlistPage })));
+const ComparePage = lazy(() => import('./pages/ComparePage').then(m => ({ default: m.ComparePage })));
+const ProfilePage = lazy(() => import('./pages/ProfilePage').then(m => ({ default: m.ProfilePage })));
+const BlogPage = lazy(() => import('./pages/BlogPage').then(m => ({ default: m.BlogPage })));
+const ArticlePage = lazy(() => import('./pages/ArticlePage').then(m => ({ default: m.ArticlePage })));
+const ProductPage = lazy(() => import('./pages/ProductPage'));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then(m => ({ default: m.NotFoundPage })));
+
+const RouteFallback = () => (
+  <div className="min-h-[60vh] flex items-center justify-center bg-[#f5f6f8] dark:bg-[#111318]">
+    <div className="animate-spin rounded-full h-9 w-9 border-2 border-slate-300 border-t-blue-600" />
+  </div>
+);
 
 const AppContent = () => {
   const location = useLocation();
@@ -49,6 +53,7 @@ const AppContent = () => {
   const [isMaintenance, setIsMaintenance] = useState(false);
   const [isQuotaExceeded, setIsQuotaExceeded] = useState(false);
   const { isAdmin } = useAuth();
+  const { setMode, setSelectedCategory } = useShop();
   const headerRef = React.useRef<{ openSearch: () => void; openMobileMenu: () => void }>(null);
   const navigate = useNavigate();
 
@@ -83,38 +88,25 @@ const AppContent = () => {
   }, []);
 
   React.useEffect(() => {
-    // Migrate settings to Supabase
-    const fetchSettings = async () => {
-      const { data } = await supabase
-        .from('content')
-        .select('*')
-        .eq('key', 'settings')
-        .single();
-      
-      if (data) {
-        setIsMaintenance(data.value?.maintenanceMode || false);
+    let active = true;
+    getSiteSettings().then((settings) => {
+      if (active) setIsMaintenance(Boolean(settings?.maintenanceMode));
+    });
+
+    const handleDbChange = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.table === 'content') {
+        const nextVal = Array.isArray(detail.data) ? detail.data[0]?.value : detail.data?.value;
+        if (nextVal && active) {
+          setIsMaintenance(Boolean(nextVal.maintenanceMode));
+        }
       }
     };
 
-    fetchSettings();
-
-    // Subscribe to changes
-    const channel = supabase
-      .channel('app_settings')
-      .on('postgres_changes', { 
-        event: 'UPDATE', 
-        schema: 'public', 
-        table: 'content',
-        filter: 'key=eq.settings'
-      }, payload => {
-        if (payload.new) {
-          setIsMaintenance((payload.new as any).value?.maintenanceMode || false);
-        }
-      })
-      .subscribe();
-
+    window.addEventListener('autoplumb_db_change', handleDbChange);
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+      window.removeEventListener('autoplumb_db_change', handleDbChange);
     };
   }, []);
 
@@ -122,7 +114,7 @@ const AppContent = () => {
     const handleScroll = () => {
       setShowBackToTop(window.scrollY > 500);
     };
-    window.addEventListener('scroll', handleScroll);
+    window.addEventListener('scroll', handleScroll, { passive: true });
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
@@ -214,21 +206,23 @@ const AppContent = () => {
         </>
       )}
         
-        <Routes>
-          <Route path="/" element={<HomePage />} />
-          <Route path="/admin" element={<AdminPage />} />
-          <Route path="/checkout" element={<CheckoutPage />} />
-          <Route path="/order-tracking/:id" element={<OrderTrackingPage />} />
-          <Route path="/legal/:type" element={<LegalPage />} />
-          <Route path="/auth" element={<Auth />} />
-          <Route path="/wishlist" element={<WishlistPage />} />
-          <Route path="/compare" element={<ComparePage />} />
-          <Route path="/profile" element={<ProfilePage />} />
-          <Route path="/blog" element={<BlogPage />} />
-          <Route path="/blog/:id" element={<ArticlePage />} />
-          <Route path="/product/:id" element={<ProductPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
+        <Suspense fallback={<RouteFallback />}>
+          <Routes>
+            <Route path="/" element={<HomePage />} />
+            <Route path="/admin" element={<AdminPage />} />
+            <Route path="/checkout" element={<CheckoutPage />} />
+            <Route path="/order-tracking/:id" element={<OrderTrackingPage />} />
+            <Route path="/legal/:type" element={<LegalPage />} />
+            <Route path="/auth" element={<Auth />} />
+            <Route path="/wishlist" element={<WishlistPage />} />
+            <Route path="/compare" element={<ComparePage />} />
+            <Route path="/profile" element={<ProfilePage />} />
+            <Route path="/blog" element={<BlogPage />} />
+            <Route path="/blog/:id" element={<ArticlePage />} />
+            <Route path="/product/:id" element={<ProductPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </Suspense>
 
         <CartDrawer 
           isOpen={isCartOpen} 
@@ -294,21 +288,28 @@ const AppContent = () => {
                 <div className="space-y-3">
                   <h4 className="text-xs font-bold text-white uppercase tracking-wider">Каталог</h4>
                   <ul className="space-y-2 text-xs text-zinc-400">
-                    <li>
-                      <Link to="/" className="hover:text-white transition-colors">Трактори МТЗ / ЮМЗ</Link>
-                    </li>
-                    <li>
-                      <Link to="/" className="hover:text-white transition-colors">Акумулятори та електрика</Link>
-                    </li>
-                    <li>
-                      <Link to="/" className="hover:text-white transition-colors">Оливи та фільтри</Link>
-                    </li>
-                    <li>
-                      <Link to="/" className="hover:text-white transition-colors">Змішувачі та крани</Link>
-                    </li>
-                    <li>
-                      <Link to="/" className="hover:text-white transition-colors">Опалення та радіатори</Link>
-                    </li>
+                    {[
+                      { label: 'Запчастини для агротехніки', mode: 'auto' as const, category: 'Запчастини для агротехніки' },
+                      { label: 'Двигун і ГРМ', mode: 'auto' as const, category: 'Двигун і ГРМ' },
+                      { label: 'Гальмівна система', mode: 'auto' as const, category: 'Гальмівна система' },
+                      { label: 'Автоелектрика', mode: 'auto' as const, category: 'Автоелектрика' },
+                      { label: 'Латунні фітинги', mode: 'plumbing' as const, category: 'Латунні фітинги' },
+                      { label: 'Труби й фітинги ППР', mode: 'plumbing' as const, category: 'Поліпропіленові труби й фітинги' },
+                    ].map((item) => (
+                      <li key={item.category}>
+                        <Link
+                          to={`/?mode=${item.mode}&category=${encodeURIComponent(item.category)}`}
+                          onClick={() => {
+                            setMode(item.mode);
+                            setSelectedCategory(item.category);
+                            setTimeout(() => document.getElementById('products')?.scrollIntoView({ behavior: 'smooth' }), 80);
+                          }}
+                          className="hover:text-white transition-colors"
+                        >
+                          {item.label}
+                        </Link>
+                      </li>
+                    ))}
                   </ul>
                 </div>
 

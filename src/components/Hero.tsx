@@ -27,7 +27,7 @@ const getFirstProductImage = (imgStr?: string, product?: any) => {
 };
 
 export const Hero: React.FC = () => {
-  const { mode, selectedCategory, setSelectedCategory } = useShop();
+  const { mode, selectedCategory, setSelectedCategory, availableCategories } = useShop();
   const { addItem } = useCart();
 
   const [slideIndex, setSlideIndex] = useState(0);
@@ -79,10 +79,13 @@ export const Hero: React.FC = () => {
   const currentSlide = featuredProducts[slideIndex] || null;
   const heroBg = mode === 'auto' ? heroAutoStudio : heroPlumbingStudio;
 
-  const quickCategories =
-    mode === 'auto'
-      ? ['Всі', 'Трактори МТЗ', 'Запчастини ЮМЗ', 'Акумулятори', 'Автохімія та оливи', 'Фільтри', 'Електрообладнання']
-      : ['Всі', 'Змішувачі', 'Опалення', 'Радіатори', 'Труби та фітинги', 'Водонагрівачі', 'Каналізація'];
+  const quickCategories = React.useMemo(() => {
+    const topReal = availableCategories.slice(0, 8).map(c => c.name);
+    if (topReal.length > 0) return ['Всі', ...topReal];
+    return mode === 'auto'
+      ? ['Всі', 'Автомобільне кріплення', 'Деталі кузова', 'Двигун і ГРМ', 'Гальмівна система', 'Автоелектрика', 'Запчастини для агротехніки']
+      : ['Всі', 'Вентиляція та димоходи', 'Латунні фітинги', 'Поліпропіленові труби й фітинги', 'Побутова електрика'];
+  }, [availableCategories, mode]);
 
   return (
     <section className="w-full bg-[#f5f6f8] dark:bg-[#111318]">
@@ -93,15 +96,17 @@ export const Hero: React.FC = () => {
           <img
             src={heroBg}
             alt={mode === 'auto' ? 'Автозапчастини та деталі МТЗ' : 'Сантехніка та латунна арматура'}
+            fetchPriority="high"
+            decoding="async"
             className="absolute inset-0 w-full h-full object-cover object-right opacity-85"
           />
           <div className="absolute inset-0 bg-gradient-to-r from-[#0d1016]/95 via-[#0d1016]/75 to-[#0d1016]/15" />
 
           <div className="relative h-full p-4 flex flex-col justify-between max-w-[74%]">
             <div>
-              <h1 className="text-[19px] font-display font-extrabold text-white leading-[1.18] tracking-tight">
+              <p className="text-[19px] font-display font-extrabold text-white leading-[1.18] tracking-tight" role="heading" aria-level={2}>
                 {mode === 'auto' ? 'Запчастини для авто, МТЗ та ЮМЗ' : 'Сантехніка та системи опалення'}
-              </h1>
+              </p>
               <p className="text-[11px] text-zinc-300 mt-1.5 leading-snug">
                 Власний склад деталей · Нова Пошта 1–2 дні
               </p>

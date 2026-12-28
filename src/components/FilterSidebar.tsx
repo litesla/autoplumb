@@ -21,8 +21,11 @@ export const FilterControls: React.FC<{
     setPriceRange,
     selectedBrands,
     setSelectedBrands,
+    availableCategories,
     resetFilters
   } = useShop();
+
+  const [categorySearch, setCategorySearch] = React.useState('');
 
   const handlePricePreset = (min: number, max: number) => {
     setPriceRange([min, max]);
@@ -39,27 +42,11 @@ export const FilterControls: React.FC<{
   const hasActiveFilters =
     selectedBrands.length > 0 || priceRange[0] > 0 || priceRange[1] < 50000 || selectedCategory !== null;
 
-  const autoCategories = [
-    'Всі товари',
-    'Трактори МТЗ',
-    'Запчастини ЮМЗ',
-    'Акумулятори',
-    'Автохімія та оливи',
-    'Фільтри',
-    'Електрообладнання'
-  ];
-
-  const plumbCategories = [
-    'Всі товари',
-    'Змішувачі',
-    'Опалення',
-    'Радіатори',
-    'Труби та фітинги',
-    'Водонагрівачі',
-    'Каналізація'
-  ];
-
-  const currentCategories = mode === 'auto' ? autoCategories : plumbCategories;
+  const filteredCategories = React.useMemo(() => {
+    const q = categorySearch.trim().toLowerCase();
+    if (!q) return availableCategories;
+    return availableCategories.filter(c => c.name.toLowerCase().includes(q));
+  }, [availableCategories, categorySearch]);
 
   return (
     <div className="space-y-6">
@@ -80,22 +67,46 @@ export const FilterControls: React.FC<{
           )}
         </div>
 
-        <div className="space-y-1">
-          {currentCategories.map(cat => {
-            const isSelected = (cat === 'Всі товари' && !selectedCategory) || selectedCategory === cat;
+        {availableCategories.length > 8 && (
+          <input
+            type="text"
+            value={categorySearch}
+            onChange={(e) => setCategorySearch(e.target.value)}
+            placeholder="Фільтр категорій..."
+            className="w-full min-h-[38px] bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-3 py-1.5 text-base sm:text-xs text-slate-900 dark:text-white focus:outline-none focus:border-blue-500"
+          />
+        )}
+
+        <div className="space-y-1 max-h-72 overflow-y-auto pr-1">
+          <button
+            type="button"
+            onClick={() => setSelectedCategory(null)}
+            className={`w-full min-h-[40px] flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer text-left ${
+              !selectedCategory
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <span>Всі товари</span>
+            {!selectedCategory && <Check size={14} strokeWidth={2.5} />}
+          </button>
+          {filteredCategories.map(cat => {
+            const isSelected = selectedCategory === cat.name;
             return (
               <button
-                key={cat}
+                key={cat.name}
                 type="button"
-                onClick={() => setSelectedCategory(cat === 'Всі товари' ? null : cat)}
-                className={`w-full min-h-[40px] flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer text-left ${
+                onClick={() => setSelectedCategory(cat.name)}
+                className={`w-full min-h-[40px] flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer text-left ${
                   isSelected
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
                 }`}
               >
-                <span>{cat}</span>
-                {isSelected && <Check size={14} strokeWidth={2.5} />}
+                <span className="truncate">{cat.name}</span>
+                <span className={`text-[10px] tabular-nums shrink-0 ${isSelected ? 'text-blue-100' : 'text-slate-400 dark:text-zinc-500'}`}>
+                  {cat.count}
+                </span>
               </button>
             );
           })}
@@ -140,7 +151,7 @@ export const FilterControls: React.FC<{
               type="number"
               value={priceRange[0]}
               onChange={(e) => setPriceRange([Math.max(0, Number(e.target.value)), priceRange[1]])}
-              className="w-full min-h-[38px] bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 tabular-nums"
+              className="w-full min-h-[38px] bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 tabular-nums"
             />
           </div>
           <div className="space-y-1">
@@ -149,7 +160,7 @@ export const FilterControls: React.FC<{
               type="number"
               value={priceRange[1]}
               onChange={(e) => setPriceRange([priceRange[0], Math.max(0, Number(e.target.value))])}
-              className="w-full min-h-[38px] bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 tabular-nums"
+              className="w-full min-h-[38px] bg-slate-50 dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1.5 text-base sm:text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-blue-500 tabular-nums"
             />
           </div>
         </div>
@@ -263,7 +274,7 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({ isOpen, onClose, a
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 30, stiffness: 280 }}
-            className="lg:hidden fixed right-0 top-0 h-full w-full max-w-[330px] bg-white dark:bg-[#181b22] shadow-2xl z-[130] flex flex-col"
+            className="lg:hidden fixed right-0 top-0 h-dvh w-full max-w-[330px] bg-white dark:bg-[#181b22] shadow-2xl z-[130] flex flex-col"
           >
             <div className="p-4 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
               <div className="flex items-center gap-2.5">

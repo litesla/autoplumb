@@ -1,42 +1,31 @@
 import React, { useEffect, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { supabase } from '../lib/supabaseClient';
+import { getSiteSettings } from '../lib/supabaseClient';
 import { AlertCircle, Truck } from 'lucide-react';
 
 export const MaintenanceBanner: React.FC = () => {
   const [techBannerMode, setTechBannerMode] = useState(false);
 
   useEffect(() => {
-    const fetchSettings = async () => {
-      const { data } = await supabase
-        .from('content')
-        .select('*')
-        .eq('key', 'settings')
-        .single();
-      
-      if (data) {
-        setTechBannerMode(data.value?.techBannerMode || false);
+    let active = true;
+    getSiteSettings().then((settings) => {
+      if (active) setTechBannerMode(Boolean(settings?.techBannerMode));
+    });
+
+    const handleDbChange = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.table === 'content') {
+        const nextVal = Array.isArray(detail.data) ? detail.data[0]?.value : detail.data?.value;
+        if (nextVal && active) {
+          setTechBannerMode(Boolean(nextVal.techBannerMode));
+        }
       }
     };
 
-    fetchSettings();
-
-    const channel = supabase
-      .channel('tech_banner_settings')
-      .on('postgres_changes', { 
-        event: 'UPDATE', 
-        schema: 'public', 
-        table: 'content',
-        filter: 'key=eq.settings'
-      }, payload => {
-        if (payload.new) {
-          setTechBannerMode((payload.new as any).value?.techBannerMode || false);
-        }
-      })
-      .subscribe();
-
+    window.addEventListener('autoplumb_db_change', handleDbChange);
     return () => {
-      supabase.removeChannel(channel);
+      active = false;
+      window.removeEventListener('autoplumb_db_change', handleDbChange);
     };
   }, []);
 

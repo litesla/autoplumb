@@ -16,7 +16,7 @@ import { updatePageMeta } from '../lib/seo';
 const ITEMS_PER_PAGE = 24;
 
 export const HomePage: React.FC = () => {
-  const { mode, searchQuery, selectedCategory, priceRange, selectedBrands } = useShop();
+  const { mode, setMode, searchQuery, selectedCategory, setSelectedCategory, priceRange, selectedBrands, availableBrands, resetFilters } = useShop();
   const { isAdmin } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,8 +27,43 @@ export const HomePage: React.FC = () => {
   const [totalCount, setTotalCount] = useState(0);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'popular' | 'price_asc' | 'price_desc' | 'newest'>('popular');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery);
 
   const [topRecs, setTopRecs] = useState<Product[]>([]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearchQuery(searchQuery), searchQuery ? 220 : 0);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Keep URL query params synchronized for shareable/bookmarkable category & section views
+  useEffect(() => {
+    if (typeof window === 'undefined' || window.location.pathname !== '/') return;
+    try {
+      const url = new URL(window.location.href);
+      if (mode === 'plumbing') url.searchParams.set('mode', 'plumbing');
+      else url.searchParams.delete('mode');
+      if (selectedCategory) url.searchParams.set('category', selectedCategory);
+      else url.searchParams.delete('category');
+      const nextUrl = url.pathname + (url.search ? url.search : '');
+      if (nextUrl !== window.location.pathname + window.location.search) {
+        window.history.replaceState(null, '', nextUrl);
+      }
+    } catch {}
+  }, [mode, selectedCategory]);
+
+  // Respond to browser back/forward navigation on query params
+  useEffect(() => {
+    const onPopState = () => {
+      if (window.location.pathname !== '/') return;
+      const params = new URLSearchParams(window.location.search);
+      const urlMode = params.get('mode');
+      if (urlMode === 'auto' || urlMode === 'plumbing') setMode(urlMode);
+      setSelectedCategory(params.get('category')?.trim() || null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [setMode, setSelectedCategory]);
 
   useEffect(() => {
     const title =
@@ -85,8 +120,8 @@ export const HomePage: React.FC = () => {
       if (priceRange) query = query.gte('price', priceRange[0]).lte('price', priceRange[1]);
       if (selectedBrands && selectedBrands.length > 0) query = query.in('brand', selectedBrands);
 
-      if (searchQuery) {
-        const words = getSearchKeywords(searchQuery);
+      if (debouncedSearchQuery) {
+        const words = getSearchKeywords(debouncedSearchQuery);
         if (words.length > 0) {
           words.forEach(word => {
             const expanded = getExpandedSearchTerms(word);
@@ -98,7 +133,7 @@ export const HomePage: React.FC = () => {
             }
           });
         } else {
-          const expanded = getExpandedSearchTerms(searchQuery);
+          const expanded = getExpandedSearchTerms(debouncedSearchQuery);
           if (expanded.length > 0) {
             const orConditions = expanded
               .map(term => `name.ilike.%${term}%,description.ilike.%${term}%,brand.ilike.%${term}%,article.ilike.%${term}%`)
@@ -154,55 +189,13 @@ export const HomePage: React.FC = () => {
   useEffect(() => {
     setPage(0);
     fetchProducts(0, true);
-  }, [mode, searchQuery, selectedCategory, priceRange[0], priceRange[1], JSON.stringify(selectedBrands), sortBy]);
+  }, [mode, debouncedSearchQuery, selectedCategory, priceRange[0], priceRange[1], JSON.stringify(selectedBrands), sortBy]);
 
   const loadMore = () => {
     const nextPage = page + 1;
     setPage(nextPage);
     fetchProducts(nextPage);
   };
-
-  const [availableBrands, setAvailableBrands] = useState<string[]>([]);
-
-  useEffect(() => {
-    const fetchBrands = async () => {
-      const cleanBrand = (b?: string | null) => {
-        const t = (b || '').trim();
-        if (!t || t.length < 2) return '';
-        if (/^[-—–._/\\]+$/.test(t)) return '';
-        if (/^(?:немає|без бренду|null|undefined)$/i.test(t)) return '';
-        return t;
-      };
-
-      const cacheKey = `autoplumb_brands_v2_${mode}`;
-      try {
-        const cached = localStorage.getItem(cacheKey);
-        if (cached) {
-          const parsed = JSON.parse(cached);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            setAvailableBrands(parsed.map(cleanBrand).filter(Boolean));
-            return;
-          }
-        }
-      } catch {}
-
-      const { data } = await supabase
-        .from('products')
-        .select('brand')
-        .eq('type', mode)
-        .not('brand', 'is', null)
-        .limit(150);
-      if (data) {
-        const brands = Array.from(new Set(data.map(d => cleanBrand(d.brand)))).filter(Boolean) as string[];
-        setAvailableBrands(brands);
-        try {
-          if (brands.length > 0) localStorage.setItem(cacheKey, JSON.stringify(brands));
-          else localStorage.removeItem(cacheKey);
-        } catch {}
-      }
-    };
-    fetchBrands();
-  }, [mode]);
 
   useEffect(() => {
     const handleOpenFilters = () => setIsFilterOpen(true);
@@ -380,7 +373,7 @@ export const HomePage: React.FC = () => {
                       {(searchQuery || activeFiltersCount > 0) && (
                         <button
                           type="button"
-                          onClick={() => (window.location.href = '/')}
+                          onClick={resetFilters}
                           className="min-h-[42px] px-5 py-2 bg-slate-900 dark:bg-blue-600 text-white font-semibold text-xs rounded-xl cursor-pointer"
                         >
                           Скинути фільтри

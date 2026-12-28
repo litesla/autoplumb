@@ -41,34 +41,30 @@ const getFirstProductImage = (imgStr?: string, product?: any) => {
   return parts[0]?.trim() || '';
 };
 
-const AUTO_CATEGORIES = [
-  'Всі товари',
-  'Трактори МТЗ',
-  'Запчастини ЮМЗ',
-  'Акумулятори',
-  'Автохімія та оливи',
-  'Фільтри',
-  'Автоелектроніка',
-  'Автоінструменти',
-  'Автоаксесуари'
+const FALLBACK_AUTO_CATEGORIES = [
+  'Автомобільне кріплення',
+  'Деталі кузова',
+  'Двигун і ГРМ',
+  'Гальмівна система',
+  'Охолодження та опалення',
+  'Автоелектрика',
+  'Запчастини для агротехніки',
+  'Підвіска та амортизатори',
+  'Автоінструменти'
 ];
 
-const PLUMB_CATEGORIES = [
-  'Всі товари',
-  'Змішувачі',
-  'Опалення',
-  'Радіатори',
-  'Труби та фітинги',
-  'Водонагрівачі',
-  'Каналізація',
-  'Крани та арматура'
+const FALLBACK_PLUMB_CATEGORIES = [
+  'Вентиляція та димоходи',
+  'Латунні фітинги',
+  'Поліпропіленові труби й фітинги',
+  'Побутова електрика'
 ];
 
 export const Header = forwardRef<
   { openSearch: () => void; openMobileMenu: () => void },
   { onCartOpen: () => void; onFilterOpen?: () => void }
 >(({ onCartOpen }, ref) => {
-  const { mode, setMode, searchQuery, setSearchQuery, selectedCategory, setSelectedCategory } = useShop();
+  const { mode, setMode, searchQuery, setSearchQuery, selectedCategory, setSelectedCategory, availableCategories } = useShop();
   const { items, total } = useCart();
   const { wishlist } = useWishlist();
   const { user, isAdmin, logout } = useAuth();
@@ -116,7 +112,13 @@ export const Header = forwardRef<
 
   const [phoneCopied, setPhoneCopied] = useState<string | null>(null);
 
-  const currentCategories = (mode === 'auto' ? AUTO_CATEGORIES : PLUMB_CATEGORIES).filter(cat =>
+  const allCategoryNames = React.useMemo(() => {
+    const dynamicNames = availableCategories.map(c => c.name);
+    const base = dynamicNames.length > 0 ? dynamicNames : (mode === 'auto' ? FALLBACK_AUTO_CATEGORIES : FALLBACK_PLUMB_CATEGORIES);
+    return ['Всі товари', ...base];
+  }, [availableCategories, mode]);
+
+  const currentCategories = allCategoryNames.filter(cat =>
     cat.toLowerCase().includes(categorySearch.trim().toLowerCase())
   );
 
@@ -775,9 +777,12 @@ export const Header = forwardRef<
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onFocus={() => setIsMobileSearchOpen(true)}
+              onFocus={() => {
+                setIsMobileSearchOpen(true);
+                setTimeout(() => mobileSearchInputRef.current?.focus(), 60);
+              }}
               placeholder="Пошук запчастини чи артикулу..."
-              className="w-full min-h-[44px] bg-slate-100 dark:bg-[#111318] rounded-xl py-2 pl-10 pr-9 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+              className="w-full min-h-[44px] bg-slate-100 dark:bg-[#111318] rounded-xl py-2 pl-10 pr-9 text-base sm:text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
             />
             {searchQuery && (
               <button
@@ -825,7 +830,7 @@ export const Header = forwardRef<
                 animate={{ x: 0 }}
                 exit={{ x: '-100%' }}
                 transition={{ type: 'spring', damping: 30, stiffness: 280 }}
-                className="fixed left-0 top-0 h-full w-full max-w-[310px] bg-white dark:bg-[#181b22] shadow-2xl z-[150] md:hidden flex flex-col"
+                className="fixed left-0 top-0 h-dvh w-full max-w-[310px] bg-white dark:bg-[#181b22] shadow-2xl z-[150] md:hidden flex flex-col"
               >
                 <div className="px-4 h-14 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
                   <BrandLogo variant="full" imgClassName="h-[22px] w-auto" />
@@ -874,7 +879,7 @@ export const Header = forwardRef<
                   </div>
 
                   <div className="space-y-1">
-                    {(mode === 'auto' ? AUTO_CATEGORIES : PLUMB_CATEGORIES).map((cat) => {
+                    {allCategoryNames.map((cat) => {
                       const isCatSelected = (cat === 'Всі товари' && !selectedCategory) || selectedCategory === cat;
                       return (
                         <button
@@ -890,8 +895,8 @@ export const Header = forwardRef<
                               : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-[#222631]'
                           }`}
                         >
-                          <span>{cat}</span>
-                          {isCatSelected && <Check size={15} />}
+                          <span className="truncate pr-2">{cat}</span>
+                          {isCatSelected && <Check size={15} className="shrink-0" />}
                         </button>
                       );
                     })}
@@ -929,7 +934,7 @@ export const Header = forwardRef<
                   </div>
                 </div>
 
-                <div className="p-4 border-t border-slate-100 dark:border-zinc-800 space-y-2">
+                <div className="p-4 border-t border-slate-100 dark:border-zinc-800 space-y-2 pb-[max(1rem,env(safe-area-inset-bottom,1rem))]">
                   {user ? (
                     <>
                       <Link
@@ -1008,7 +1013,7 @@ export const Header = forwardRef<
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Пошук запчастини чи артикулу..."
-                      className="w-full min-h-[44px] bg-slate-100 dark:bg-[#111318] rounded-xl py-2 pl-10 pr-4 text-sm text-slate-900 dark:text-white focus:outline-none"
+                      className="w-full min-h-[44px] bg-slate-100 dark:bg-[#111318] rounded-xl py-2 pl-10 pr-4 text-base sm:text-sm text-slate-900 dark:text-white focus:outline-none"
                     />
                   </div>
                   <button

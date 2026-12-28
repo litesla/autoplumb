@@ -4,22 +4,28 @@
 
   var suppressPattern = /Talisman|onboarding|configured yet|MetaMask|web3|ethereum|evm|polkadot/i;
 
-  // 1. Silent Console Wrapper
-  var methods = ['error', 'warn', 'log', 'info', 'debug', 'trace'];
+  // 1. Lightweight Console Wrapper (only error & warn, avoiding JSON.stringify overhead on log/info/debug)
+  var methods = ['error', 'warn'];
+  var argToFastText = function (a) {
+    if (typeof a === 'string') return a;
+    if (a instanceof Error) return (a.message || '') + ' ' + (a.stack || '');
+    if (a && typeof a === 'object') {
+      if (typeof a.message === 'string') return a.message;
+      return '';
+    }
+    return String(a);
+  };
   for (var i = 0; i < methods.length; i++) {
     (function (method) {
       var orig = console[method];
       console[method] = function () {
         try {
-          var args = Array.prototype.slice.call(arguments);
-          var msg = args.map(function (a) {
-            try {
-              return typeof a === 'object' ? JSON.stringify(a) : String(a);
-            } catch (e) {
-              return String(a);
-            }
-          }).join(' ');
-          if (suppressPattern.test(msg)) {
+          var msg = '';
+          for (var j = 0; j < arguments.length; j++) {
+            var part = argToFastText(arguments[j]);
+            if (part) msg += (msg ? ' ' : '') + part;
+          }
+          if (msg && suppressPattern.test(msg)) {
             return;
           }
         } catch (e) {}
@@ -69,13 +75,16 @@
     true
   );
 
-  // 3. Prevent postMessage noise from extensions
+  // 3. Prevent postMessage noise from extensions without serializing arbitrary payloads
   window.addEventListener(
     'message',
     function (e) {
       try {
-        var dataStr = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
-        if (suppressPattern.test(dataStr)) {
+        var d = e.data;
+        var dataStr = typeof d === 'string'
+          ? d
+          : (d && typeof d === 'object' ? [d.source, d.target, d.type, d.name, d.origin].filter(Boolean).join(' ') : '');
+        if (dataStr && suppressPattern.test(dataStr)) {
           e.stopImmediatePropagation();
         }
       } catch (err) {}

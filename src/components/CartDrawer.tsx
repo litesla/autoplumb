@@ -28,7 +28,7 @@ export const CartDrawer: React.FC<{ isOpen: boolean; onClose: () => void; onChec
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ type: 'spring', damping: 30, stiffness: 280 }}
-            className="fixed right-0 top-0 h-full w-full max-w-md bg-white dark:bg-[#181b22] shadow-2xl z-[130] flex flex-col"
+            className="fixed right-0 top-0 h-dvh w-full max-w-md bg-white dark:bg-[#181b22] shadow-2xl z-[130] flex flex-col"
           >
             {/* Header */}
             <div className="px-5 py-4 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">

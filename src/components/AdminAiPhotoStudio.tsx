@@ -669,7 +669,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data?.error || `Помилка сервера (${res.status})`);
       }

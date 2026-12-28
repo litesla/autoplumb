@@ -57,6 +57,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 
         <button
           type="button"
+          data-mobile-cart
           onClick={() => {
             triggerHaptic('medium');
             onCartOpen();

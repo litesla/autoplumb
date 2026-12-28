@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { LayoutDashboard, Package, ShoppingBag, Settings, Plus, Trash2, Edit, Upload, AlertTriangle, X, Download, CheckSquare, Square, ChevronRight, BookOpen, Sparkles, RotateCw, Wand2, ShieldAlert, ShieldCheck, Bell, Menu, MessageSquare, Camera, Loader2, Star, AlertCircle, Image as ImageIcon, GitMerge, Lock, MapPin } from 'lucide-react';
-import { Product, Order } from '../lib/utils';
+import { Product, Order, safeParseOrderItems } from '../lib/utils';
 import { BlogPost } from './BlogPage';
 import { AdminChatTab } from '../components/AdminChatTab';
 import { AdminAiPhotoStudio } from '../components/AdminAiPhotoStudio';
@@ -1121,11 +1121,14 @@ export const AdminPage: React.FC = () => {
     }
   }, [isAdmin, loading, navigate]);
 
+  const internalsLoadedRef = useRef(false);
+
   useEffect(() => {
     if (!isAdmin) return;
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (fbUser) {
+      if (fbUser && !internalsLoadedRef.current) {
         const internals = await loadAllProductInternals();
+        internalsLoadedRef.current = true;
         setProductInternals(internals);
       }
     });
@@ -1134,7 +1137,7 @@ export const AdminPage: React.FC = () => {
 
   const [settings, setSettings] = useState({
     supportEmail: 'support@autoplumb.ua',
-    phone: '+38 (067) 123-45-67',
+    phone: '+380 68 918 0637',
     maintenanceMode: false,
     techBannerMode: false,
     notifications: true
@@ -1224,7 +1227,7 @@ export const AdminPage: React.FC = () => {
       if (resOrders.data) {
         setOrders(resOrders.data.map(o => ({
           ...o,
-          items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items
+          items: safeParseOrderItems(o.items)
         })) as Order[]);
       }
 
@@ -1239,9 +1242,14 @@ export const AdminPage: React.FC = () => {
 
       fetchSettings();
       fetchHeroContent();
-      loadAllProductInternals()
-        .then((internals) => setProductInternals(internals))
-        .catch(() => {});
+      if (!internalsLoadedRef.current) {
+        loadAllProductInternals()
+          .then((internals) => {
+            internalsLoadedRef.current = true;
+            setProductInternals(internals);
+          })
+          .catch(() => {});
+      }
     } catch (err: any) {
       console.error('Error refreshing admin data:', err);
       setFetchError(err.message || 'Помилка підключення до Supabase');

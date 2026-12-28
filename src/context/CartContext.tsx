@@ -15,12 +15,22 @@ const CartContext = createContext<CartContextType | undefined>(undefined);
 
 export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [items, setItems] = useState<OrderItem[]>(() => {
-    const saved = localStorage.getItem('cart');
-    return saved ? JSON.parse(saved) : [];
+    try {
+      const saved = localStorage.getItem('cart');
+      if (!saved) return [];
+      const parsed = JSON.parse(saved);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   });
 
   useEffect(() => {
-    localStorage.setItem('cart', JSON.stringify(items));
+    try {
+      localStorage.setItem('cart', JSON.stringify(items));
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
   }, [items]);
 
   const addItem = (product: any) => {
@@ -32,7 +42,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return [...prev, { 
         id: product.id, 
         name: product.name, 
-        price: product.price, 
+        price: Number(product.price) || 0, 
         quantity: 1,
         image: product.image
       }];
@@ -46,6 +56,18 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateQuantity = (id: string | number, quantity: number) => {
     if (quantity < 1) return;
     setItems(prev => prev.map(i => i.id === id ? { ...i, quantity } : i));
+  };
+
+  const refreshPrices = (prices: Record<string, number>) => {
+    setItems(prev =>
+      prev.map(item => {
+        const nextPrice = prices[String(item.id)];
+        if (typeof nextPrice === 'number' && Number.isFinite(nextPrice) && nextPrice >= 0 && nextPrice !== item.price) {
+          return { ...item, price: nextPrice };
+        }
+        return item;
+      })
+    );
   };
 
   const clearCart = () => setItems([]);

@@ -22,7 +22,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { Order } from '../lib/utils';
+import { Order, safeParseOrderItems } from '../lib/utils';
 import { useAuth } from '../context/AuthContext';
 import { useWishlist } from '../context/WishlistContext';
 import { getCuratedFallback } from '../services/productImageService';
@@ -80,7 +80,7 @@ export const ProfilePage: React.FC = () => {
           if (data && data.length > 0) {
             fetchedOrders = data.map(o => ({
               ...o,
-              items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items
+              items: safeParseOrderItems(o.items)
             })) as Order[];
           }
         } catch (e) {
@@ -95,7 +95,7 @@ export const ProfilePage: React.FC = () => {
               if (!existingIds.has(String(lo.id))) {
                 fetchedOrders.push({
                   ...lo,
-                  items: typeof lo.items === 'string' ? JSON.parse(lo.items) : lo.items
+                  items: safeParseOrderItems(lo.items)
                 });
               }
             });
