@@ -52,30 +52,30 @@ function simpleHash(str: string): string {
 const memoryStore = new Map<string, string>();
 
 function safeGetItem(key: string): string | null {
-  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
-    try {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
       return window.localStorage.getItem(key);
-    } catch {}
-  }
+    }
+  } catch {}
   return memoryStore.get(key) || null;
 }
 
 function safeSetItem(key: string, val: string): void {
   memoryStore.set(key, val);
-  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
-    try {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(key, val);
-    } catch {}
-  }
+    }
+  } catch {}
 }
 
 function safeRemoveItem(key: string): void {
   memoryStore.delete(key);
-  if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
-    try {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.removeItem(key);
-    } catch {}
-  }
+    }
+  } catch {}
 }
 
 function getStoredAccounts(): StoredUserAccount[] {

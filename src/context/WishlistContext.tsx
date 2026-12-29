@@ -15,14 +15,19 @@ export const WishlistProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [wishlist, setWishlist] = useState<Product[]>([]);
 
   useEffect(() => {
-    const savedWishlist = localStorage.getItem('wishlist');
-    if (savedWishlist) {
-      setWishlist(JSON.parse(savedWishlist));
-    }
+    try {
+      const savedWishlist = window.localStorage.getItem('wishlist');
+      if (savedWishlist) {
+        const parsed = JSON.parse(savedWishlist);
+        if (Array.isArray(parsed)) setWishlist(parsed);
+      }
+    } catch {}
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('wishlist', JSON.stringify(wishlist));
+    try {
+      window.localStorage.setItem('wishlist', JSON.stringify(wishlist));
+    } catch {}
   }, [wishlist]);
 
   const addToWishlist = (product: Product) => {

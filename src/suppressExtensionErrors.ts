@@ -1,140 +1,142 @@
-// Suppression for web3 extension errors and global error handling
+// Suppression for third-party web3 browser extensions (Talisman, MetaMask) without hiding app errors
 (function () {
   if (typeof window === 'undefined') return;
 
-  const suppressPattern = /Talisman extension|onboarding|configured yet|MetaMask|web3|ethereum|Failed to fetch|TypeError: Failed to fetch/i;
+  const suppressPattern =
+    /Talisman|has not been configured yet|continue with onboarding|MetaMask|polkadot|chrome-extension:\/\//i;
 
-  // Global fetch safeguard against dead Supabase host
-  if (typeof window !== 'undefined' && typeof window.fetch === 'function') {
+  const isExtensionError = (...parts: any[]): boolean => {
+    try {
+      const combined = parts
+        .filter(Boolean)
+        .map((p) => {
+          if (typeof p === 'string') return p;
+          if (p && typeof p === 'object') {
+            return [p.message, p.stack, p.filename, p.name].filter(Boolean).join(' ');
+          }
+          return String(p);
+        })
+        .join(' ');
+      return suppressPattern.test(combined);
+    } catch {
+      return false;
+    }
+  };
+
+  // Global fetch safeguard strictly for legacy dead Supabase host only
+  if (typeof window.fetch === 'function') {
     try {
       const origFetch = window.fetch;
       const safeFetch = async function (input: RequestInfo | URL, init?: RequestInit) {
+        const reqUrl =
+          typeof input === 'string'
+            ? input
+            : input instanceof Request
+              ? input.url
+              : input?.toString?.() || '';
         try {
           return await origFetch.apply(window, arguments as any);
         } catch (err: any) {
-          const msg = err?.message || String(err);
-          if (suppressPattern.test(msg)) {
+          if (reqUrl.includes('qllpxployhzizlicxbss.supabase.co')) {
             return new Response(JSON.stringify([]), {
               status: 200,
-              headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' }
+              headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' },
             });
           }
           throw err;
         }
       };
 
-      // In some iframe environments (e.g., _aistudio-iframe.js), window.fetch has only a getter or is non-writable.
-      const desc = Object.getOwnPropertyDescriptor(window, 'fetch') || Object.getOwnPropertyDescriptor(Object.getPrototypeOf(window), 'fetch');
+      const desc =
+        Object.getOwnPropertyDescriptor(window, 'fetch') ||
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(window), 'fetch');
       if (!desc || desc.writable || desc.set) {
         try {
           window.fetch = safeFetch;
-        } catch {
-          try {
-            Object.defineProperty(window, 'fetch', {
-              value: safeFetch,
-              writable: true,
-              configurable: true
-            });
-          } catch {}
-        }
+        } catch {}
       }
     } catch {}
   }
 
-  // 1. CSS Injection
+  // 1. Hide injected crypto wallet overlays once
   const injectStyles = () => {
+    if (document.getElementById('suppress-crypto-styles')) return;
     const style = document.createElement('style');
     style.id = 'suppress-crypto-styles';
     style.textContent = `
       [id*="talisman"], [class*="talisman"], [id*="Talisman"], [class*="Talisman"],
       [id*="metamask"], [class*="metamask"], [id*="MetaMask"], [class*="MetaMask"],
-      [id*="ethereum"], [class*="ethereum"], [id*="web3"], [class*="web3"],
-      iframe[src*="talisman"], div[style*="talisman"],
-      iframe[src*="metamask"], div[style*="metamask"],
       .talisman-onboarding, #talisman-onboarding,
-      .metamask-onboarding, #metamask-onboarding,
-      [data-talisman], [talisman-extension],
-      [data-metamask], [metamask-extension] {
+      .metamask-onboarding, #metamask-onboarding {
         display: none !important;
         visibility: hidden !important;
-        opacity: 0 !important;
         pointer-events: none !important;
-        z-index: -9999 !important;
-        position: absolute !important;
-        left: -9999px !important;
-        height: 0 !important;
-        width: 0 !important;
       }
     `;
-    if (!document.getElementById('suppress-crypto-styles')) {
-      (document.head || document.documentElement).appendChild(style);
-    }
+    (document.head || document.documentElement).appendChild(style);
   };
 
   try {
     injectStyles();
-    setInterval(injectStyles, 1000);
-  } catch (e) {}
+  } catch {}
 
-  // 2. Neutralize window objects with silent proxy
-  const silentHandler: ProxyHandler<object> = {
-    get: (_target, prop) => {
-      if (prop === 'isMetaMask' || prop === 'isTalisman') return true;
-      if (prop === 'on' || prop === 'removeListener') return () => {};
-      if (prop === 'request' || prop === 'send' || prop === 'sendAsync' || prop === 'enable') {
-        return () => Promise.resolve([]);
-      }
-      if (prop === 'selectedAddress') return null;
-      if (prop === 'networkVersion') return '1';
-      if (prop === 'chainId') return '0x1';
-      return undefined;
-    },
-  };
-
-  const silentProxy = new Proxy({}, silentHandler);
-
-  const neutralize = (name: string) => {
-    try {
-      const win = window as any;
-      if (win[name] && win[name] !== silentProxy) {
-        try {
-          win[name] = silentProxy;
-        } catch (e) {}
-      } else if (!win[name]) {
-        Object.defineProperty(win, name, {
-          get: () => silentProxy,
-          set: () => {},
-          configurable: true,
-        });
-      }
-    } catch (e) {}
-  };
-
-  ['talisman', 'metamask', 'ethereum', 'web3'].forEach(neutralize);
-
-  // 3. Robust Console Override
-  const wrapConsole = (method: 'log' | 'warn' | 'error' | 'info' | 'debug' | 'trace') => {
+  // 2. Filter only crypto-extension console noise (never hide real app or network errors)
+  const wrapConsole = (method: 'warn' | 'error') => {
     const original = console[method];
     try {
       console[method] = function (...args: any[]) {
-        try {
-          const str = args.join(' ');
-          if (suppressPattern.test(str)) return;
-        } catch (e) {}
+        if (isExtensionError(...args)) return;
         return original.apply(console, args);
       };
-    } catch (e) {}
+    } catch {}
   };
 
-  (['log', 'warn', 'error', 'info', 'debug', 'trace'] as const).forEach(wrapConsole);
+  wrapConsole('warn');
+  wrapConsole('error');
 
-  // 4. Global Error Handlers
+  // 3. Render visible fallback UI if an uncaught app error prevents React from mounting
+  const renderStartupError = (title: string, details: string) => {
+    const root = document.getElementById('root');
+    if (!root || root.childElementCount > 0) return;
+    const wrap = document.createElement('div');
+    wrap.style.cssText =
+      'min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f5f6f8;font-family:system-ui,-apple-system,sans-serif;color:#181b22;';
+    const card = document.createElement('div');
+    card.style.cssText =
+      'max-width:460px;width:100%;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 8px 24px rgba(15,23,42,0.08);';
+    const h2 = document.createElement('h2');
+    h2.textContent = title;
+    h2.style.cssText = 'margin:0 0 8px;font-size:18px;font-weight:700;color:#b91c1c;';
+    const p = document.createElement('p');
+    p.textContent = details;
+    p.style.cssText =
+      'margin:0 0 16px;font-size:13px;line-height:1.5;color:#475569;word-break:break-word;font-family:monospace;';
+    const btn = document.createElement('button');
+    btn.textContent = 'Оновити сторінку';
+    btn.style.cssText =
+      'padding:10px 18px;border:none;border-radius:10px;background:#0f172a;color:#fff;font-size:13px;font-weight:600;cursor:pointer;';
+    btn.onclick = () => window.location.reload();
+    card.appendChild(h2);
+    card.appendChild(p);
+    card.appendChild(btn);
+    wrap.appendChild(card);
+    root.appendChild(wrap);
+  };
+
   window.addEventListener(
     'error',
     (e) => {
-      if (e.message && suppressPattern.test(e.message)) {
+      if (isExtensionError(e.message, e.filename, e.error)) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (e.message) {
+        renderStartupError(
+          'Помилка завантаження сторінки',
+          `${e.message}${e.filename ? ` (${e.filename}:${e.lineno})` : ''}`
+        );
       }
     },
     true
@@ -143,46 +145,17 @@
   window.addEventListener(
     'unhandledrejection',
     (e) => {
-      const reason = e.reason ? (e.reason.message || e.reason).toString() : '';
-      if (suppressPattern.test(reason)) {
+      if (isExtensionError(e.reason)) {
         e.preventDefault();
         e.stopPropagation();
+        e.stopImmediatePropagation();
+        return;
+      }
+      const reason = e.reason ? (e.reason.message || String(e.reason)) : '';
+      if (reason) {
+        renderStartupError('Помилка ініціалізації', reason);
       }
     },
     true
   );
-
-  // 5. Intercept postMessage communication
-  window.addEventListener(
-    'message',
-    (e) => {
-      try {
-        const dataStr = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
-        if (suppressPattern.test(dataStr)) {
-          e.stopImmediatePropagation();
-        }
-      } catch (err) {}
-    },
-    true
-  );
-
-  // 6. UI load error fallback
-  window.addEventListener('error', function (e) {
-    const root = document.getElementById('root');
-    if (root && !root.innerHTML.trim()) {
-      root.innerHTML =
-        '<div style="padding: 20px; color: red; font-family: sans-serif;">' +
-        '<h2>Помилка завантаження</h2>' +
-        '<p>' +
-        e.message +
-        '</p>' +
-        '<p><small>' +
-        e.filename +
-        ':' +
-        e.lineno +
-        '</small></p>' +
-        '<button onclick="location.reload()">Оновити</button>' +
-        '</div>';
-    }
-  });
 })();

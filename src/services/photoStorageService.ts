@@ -25,6 +25,31 @@ export function splitProductImageUrls(value?: string | null): string[] {
 }
 
 /**
+ * Builds quota-friendly Firestore image fields:
+ * - For normal HTTPS/relative URLs (~80-200 bytes): populates image, image_url, and images for full compatibility.
+ * - For inline `data:image/...` strings: stores ONLY a single copy in `image` (sets `image_url: ''` and `images: []`)
+ *   to avoid tripling Firestore document size & storage quota (normalizeDoc reads `image_url || image`).
+ */
+export function buildCompactImageFields(rawUrl?: string | null): {
+  image: string;
+  image_url: string;
+  images: string[];
+} {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) {
+    return { image: '', image_url: '', images: [] };
+  }
+  if (clean.startsWith('data:')) {
+    return { image: clean, image_url: '', images: [] };
+  }
+  return {
+    image: clean,
+    image_url: clean,
+    images: splitProductImageUrls(clean),
+  };
+}
+
+/**
  * Normalizes Google Drive / Google Images wrapper links and removes duplicate URLs
  * while preserving the original order.
  */
@@ -253,11 +278,14 @@ export async function uploadProcessedProductImage(
     }
   }
 
-  // Compact Firestore-safe fallback (< 220 KB)
+  // Compact Firestore-safe fallback (< 65 KB to protect Spark 1 GiB storage & fast catalog loads)
   onStageChange?.('optimizing');
   let fallback = hq;
-  if (fallback.dataUrl.length > 240_000) {
-    fallback = await compressFileToCanvas(file, { maxDim: 760, quality: 0.7 });
+  if (fallback.dataUrl.length > 85_000) {
+    fallback = await compressFileToCanvas(file, { maxDim: 560, quality: 0.68 });
+  }
+  if (fallback.dataUrl.length > 110_000) {
+    fallback = await compressFileToCanvas(file, { maxDim: 460, quality: 0.6 });
   }
 
   return {
@@ -390,8 +418,11 @@ export async function processDataUrlToProductImage(
 
   onStageChange?.('optimizing');
   let fallback = hq;
-  if (fallback.dataUrl.length > 220_000) {
-    fallback = await compressDataUrlToCanvas(sourceDataUrl, { maxDim: 680, quality: 0.68 });
+  if (fallback.dataUrl.length > 80_000) {
+    fallback = await compressDataUrlToCanvas(sourceDataUrl, { maxDim: 540, quality: 0.66 });
+  }
+  if (fallback.dataUrl.length > 105_000) {
+    fallback = await compressDataUrlToCanvas(sourceDataUrl, { maxDim: 440, quality: 0.58 });
   }
 
   return {

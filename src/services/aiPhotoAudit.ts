@@ -11,6 +11,7 @@ import {
   isSpecsPhotoManual,
   KNOWN_OFF_TOPIC_OR_BAD_URLS,
   BROKEN_OR_PLACEHOLDER_PATTERNS,
+  PHOTO_SOON_PLACEHOLDER,
 } from './productImageService';
 import { normalizeImageUrl, splitProductImageUrls } from './photoStorageService';
 
@@ -96,6 +97,27 @@ export function auditProductPhoto(
   }
 
   const lowerUrl = currentImageUrl.toLowerCase();
+
+  // 1b. Neutral store placeholder "Фото скоро" (never flag as duplicate/offtopic/watermark)
+  if (lowerUrl === PHOTO_SOON_PLACEHOLDER || lowerUrl.endsWith('/images/photo-soon.svg')) {
+    return {
+      id: product.id,
+      name: product.name,
+      category: product.category || '',
+      brand: product.brand || '',
+      article: product.article || '',
+      type: typeStr,
+      currentImageUrl: PHOTO_SOON_PLACEHOLDER,
+      isApproved: true,
+      issue: {
+        type: 'good',
+        severity: 'none',
+        label: 'Заглушка «Фото скоро»',
+        description: 'Нейтральна заглушка «Фото скоро» встановлена до додавання точного фото магазину.',
+      },
+      googleSearchUrl: buildGoogleSearchUrl(product.name),
+    };
+  }
 
   // 2. Watermark / Marketplace Check (runs even if previously marked approved)
   const hasWatermarkDomain = WATERMARK_DOMAINS.some((d) => lowerUrl.includes(d));
@@ -268,6 +290,29 @@ export function auditProductPhoto(
         };
       }
     }
+  }
+
+  // 4e. Massive shared generic local studio templates (e.g., 921x identical fallback photo) — never mark as "good"!
+  if (!isManual && isLocalStudio && freq >= 3) {
+    return {
+      id: product.id,
+      name: product.name,
+      category: product.category || '',
+      brand: product.brand || '',
+      article: product.article || '',
+      type: typeStr,
+      currentImageUrl,
+      duplicateCount: freq,
+      issue: {
+        type: 'duplicate',
+        severity: freq >= 20 ? 'high' : 'medium',
+        label: `Масовий дубль (${freq}× однакове)`,
+        description: `Це типове фото повторюється у ${freq} товарів каталогу. Замініть його на унікальне реальне фото через Турбо-автопілот.`,
+        detail: 'Автопілот підбере окреме реальне фото точно під назву цієї позиції.',
+      },
+      suggestedImageUrl: findCuratedSuggestion(nameLower, isAuto, product.category, product.id, rotationMap),
+      googleSearchUrl: buildGoogleSearchUrl(product.name),
+    };
   }
 
   // 5. Approved or Clean Quality Photo

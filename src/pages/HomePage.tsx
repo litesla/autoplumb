@@ -1,22 +1,24 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { Hero } from '../components/Hero';
 import { ProductCard } from '../components/ProductCard';
 import { FilterSidebar, DesktopFilterSidebar } from '../components/FilterSidebar';
 import { RecommendationCarousel } from '../components/RecommendationCarousel';
 import { useShop } from '../context/ShopContext';
-import { Product, getExpandedSearchTerms, getSearchKeywords } from '../lib/utils';
-import { SlidersHorizontal, Package, AlertTriangle, Settings } from 'lucide-react';
-import { supabase } from '../lib/supabaseClient';
+import { Product } from '../lib/utils';
+import { SlidersHorizontal, Package, AlertTriangle, Settings, X } from 'lucide-react';
+import { supabase, searchCatalogProducts } from '../lib/supabaseClient';
 import { getFirestoreConsoleUrl } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { getSanitizedProductImage } from '../services/productImageService';
-import { updatePageMeta } from '../lib/seo';
+import { buildCategoryJsonLd, updatePageMeta, upsertJsonLd } from '../lib/seo';
 
 const ITEMS_PER_PAGE = 24;
 
 export const HomePage: React.FC = () => {
-  const { mode, searchQuery, selectedCategory, priceRange, selectedBrands } = useShop();
+  const { mode: routeMode, category: routeCategory } = useParams<{ mode?: string; category?: string }>();
+  const [searchParams] = useSearchParams();
+  const { mode, setMode, searchQuery, setSearchQuery, selectedCategory, setSelectedCategory, priceRange, selectedBrands } = useShop();
   const { isAdmin } = useAuth();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
@@ -30,21 +32,65 @@ export const HomePage: React.FC = () => {
 
   const [topRecs, setTopRecs] = useState<Product[]>([]);
 
+  // Sync SEO category URLs (/catalog/:mode/:category) and Google SearchAction (?q=...) into ShopContext
+  useEffect(() => {
+    if (routeMode === 'auto' || routeMode === 'plumbing') {
+      setMode(routeMode);
+    }
+    if (routeCategory) {
+      try {
+        setSelectedCategory(decodeURIComponent(routeCategory));
+      } catch {
+        setSelectedCategory(routeCategory);
+      }
+    } else if (routeMode) {
+      setSelectedCategory(null);
+    }
+    const qParam = searchParams.get('q');
+    if (qParam !== null) {
+      setSearchQuery(qParam);
+    }
+  }, [routeMode, routeCategory, searchParams, setMode, setSelectedCategory, setSearchQuery]);
+
   useEffect(() => {
     const title =
       mode === 'plumbing'
         ? selectedCategory
-          ? `${selectedCategory} — сантехніка у Сквирі | Autoplamb`
-          : 'Сантехніка, змішувачі та опалення у Сквирі — Autoplamb'
+          ? `${selectedCategory} — купити в Autoplamb`
+          : 'Сантехніка, змішувачі та опалення — Autoplamb'
         : selectedCategory
-          ? `${selectedCategory} — автозапчастини у Сквирі | Autoplamb`
-          : 'Autoplamb — автозапчастини МТЗ/ЮМЗ та сантехніка у Сквирі';
-    const description =
-      mode === 'plumbing'
-        ? 'Сантехніка, змішувачі, крани, насоси та радіатори опалення у Сквирі. Autoplamb — доставка Новою Поштою по Україні.'
-        : 'Autoplamb — магазин автозапчастин для авто й тракторів МТЗ та ЮМЗ, сантехніки у Сквирі, Київська область. Доставка Новою Поштою по Україні, оплата при отриманні.';
-    updatePageMeta({ title, description, canonicalPath: '/' });
-  }, [mode, selectedCategory]);
+          ? `${selectedCategory} — купити запчастини в Autoplamb`
+          : 'Autoplamb — Автозапчастини МТЗ/ЮМЗ та Сантехніка';
+
+    const description = selectedCategory
+      ? `Купити ${selectedCategory.toLowerCase()} в інтернет-магазині Autoplamb за вигідною ціною. Актуальна наявність, відправка Новою Поштою по Україні, оплата при отриманні.`
+      : mode === 'plumbing'
+        ? 'Надійна сантехніка, змішувачі, крани, труби та радіатори опалення в Autoplamb. Щоденна доставка Новою Поштою по Україні, оплата при отриманні.'
+        : 'Інтернет-магазин автозапчастин для авто, тракторів МТЗ і ЮМЗ та сучасної сантехніки в Україні. Доставка Новою Поштою, оплата при отриманні, гарантія якості.';
+
+    const canonicalPath = selectedCategory
+      ? `/catalog/${mode}/${encodeURIComponent(selectedCategory)}`
+      : routeMode
+        ? `/catalog/${mode}`
+        : '/';
+
+    updatePageMeta({ title, description, canonicalPath });
+    upsertJsonLd(
+      'category',
+      buildCategoryJsonLd({
+        mode,
+        category: selectedCategory,
+        title,
+        description,
+        canonicalPath,
+        products: products.slice(0, 12),
+      })
+    );
+
+    return () => {
+      upsertJsonLd('category', null);
+    };
+  }, [mode, selectedCategory, routeMode, products]);
 
   useEffect(() => {
     const loadDynamicRecs = async () => {
@@ -70,6 +116,15 @@ export const HomePage: React.FC = () => {
     loadDynamicRecs();
   }, [mode]);
 
+  const [debouncedSearch, setDebouncedSearch] = useState(searchQuery);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchQuery.trim());
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
   const fetchProducts = async (pageNumber: number, isInitial = false) => {
     if (isInitial) {
       setLoading(true);
@@ -78,35 +133,76 @@ export const HomePage: React.FC = () => {
       setLoadingMore(true);
     }
 
+    const activeSearch = debouncedSearch.trim();
+
     try {
+      if (activeSearch) {
+        const { data: matchedItems, totalCount: matchCount, error: searchErr } = await searchCatalogProducts(activeSearch, {
+          preferredMode: mode,
+          strictMode: Boolean(selectedCategory),
+          category: selectedCategory,
+          brands: selectedBrands,
+          minPrice: priceRange ? priceRange[0] : undefined,
+          maxPrice: priceRange ? priceRange[1] : undefined,
+          sortBy: sortBy === 'popular' ? 'relevance' : sortBy,
+          offset: pageNumber * ITEMS_PER_PAGE,
+          limit: ITEMS_PER_PAGE,
+        });
+
+        if (searchErr) {
+          if (isInitial) {
+            setProducts([]);
+            setTotalCount(0);
+            setHasMore(false);
+          }
+          setFetchError(searchErr.message || 'Помилка пошуку товарів.');
+          return;
+        }
+
+        const mappedData = matchedItems.map(item => {
+          const rawImg = item.image_url || item.image || '';
+          const cleanImg = getSanitizedProductImage({ ...item, image: rawImg });
+          return {
+            ...item,
+            image: cleanImg,
+            type: item.type || 'auto'
+          };
+        }) as Product[];
+
+        if (isInitial) setProducts(mappedData);
+        else setProducts(prev => [...prev, ...mappedData]);
+
+        setHasMore((pageNumber + 1) * ITEMS_PER_PAGE < matchCount);
+        setTotalCount(matchCount);
+        return;
+      }
+
+      let dbCount: number | null = null;
+      const { count: headCount, error: countError } = await supabase
+        .from('products')
+        .select('*', { count: 'exact', head: true });
+
+      if (countError) {
+        setProducts([]);
+        setTotalCount(0);
+        setHasMore(false);
+        setFetchError(
+          countError.message || 'База товарів тимчасово обмежена через денну квоту Firestore.'
+        );
+        setLoading(false);
+        setLoadingMore(false);
+        return;
+      }
+      dbCount = headCount;
+      if (dbCount !== null) setTotalCount(dbCount);
+
       let query = supabase.from('products').select('*', { count: 'exact' });
-      if (mode) query = query.eq('type', mode);
+      if (mode) {
+        query = query.eq('type', mode);
+      }
       if (selectedCategory) query = query.eq('category', selectedCategory);
       if (priceRange) query = query.gte('price', priceRange[0]).lte('price', priceRange[1]);
       if (selectedBrands && selectedBrands.length > 0) query = query.in('brand', selectedBrands);
-
-      if (searchQuery) {
-        const words = getSearchKeywords(searchQuery);
-        if (words.length > 0) {
-          words.forEach(word => {
-            const expanded = getExpandedSearchTerms(word);
-            if (expanded.length > 0) {
-              const orConditions = expanded
-                .map(term => `name.ilike.%${term}%,description.ilike.%${term}%,brand.ilike.%${term}%,article.ilike.%${term}%`)
-                .join(',');
-              query = query.or(orConditions);
-            }
-          });
-        } else {
-          const expanded = getExpandedSearchTerms(searchQuery);
-          if (expanded.length > 0) {
-            const orConditions = expanded
-              .map(term => `name.ilike.%${term}%,description.ilike.%${term}%,brand.ilike.%${term}%,article.ilike.%${term}%`)
-              .join(',');
-            query = query.or(orConditions);
-          }
-        }
-      }
 
       if (sortBy === 'price_asc') {
         query = query.order('price', { ascending: true });
@@ -122,7 +218,47 @@ export const HomePage: React.FC = () => {
 
       const { data, error, count } = await query;
 
-      if (error) throw error;
+      if (!activeSearch && (error || (isInitial && dbCount === 0))) {
+        let rawQuery = supabase.from('products').select('*', { count: 'exact' });
+        if (mode) rawQuery = rawQuery.eq('type', mode);
+        rawQuery = rawQuery.order('stock', { ascending: false });
+        const { data: rawData, error: rawError, count: rawCount } = await rawQuery.range(
+          pageNumber * ITEMS_PER_PAGE,
+          (pageNumber + 1) * ITEMS_PER_PAGE - 1
+        );
+
+        if (rawError) throw rawError;
+
+        if (rawData && rawData.length > 0) {
+          const mapped = rawData.map(item => {
+            const rawImg = item.image_url || item.image || '';
+            const cleanImg = getSanitizedProductImage({ ...item, image: rawImg });
+            return { ...item, image: cleanImg, type: item.type || 'auto' };
+          });
+          if (isInitial) setProducts(mapped as Product[]);
+          else setProducts(prev => [...prev, ...(mapped as Product[])]);
+          setHasMore(rawData.length === ITEMS_PER_PAGE);
+          if (rawCount !== null) setTotalCount(rawCount);
+          return;
+        }
+
+        if (isInitial) {
+          setProducts([]);
+          setTotalCount(0);
+          setHasMore(false);
+        }
+        return;
+      }
+
+      if (error) {
+        if (isInitial) {
+          setProducts([]);
+          setTotalCount(0);
+          setHasMore(false);
+        }
+        setFetchError(error.message || 'Помилка пошуку товарів.');
+        return;
+      }
 
       if (data) {
         const mappedData = data.map(item => {
@@ -138,13 +274,11 @@ export const HomePage: React.FC = () => {
         if (isInitial) setProducts(mappedData);
         else setProducts(prev => [...prev, ...mappedData]);
 
-        setHasMore(count !== null ? (pageNumber + 1) * ITEMS_PER_PAGE < count : data.length === ITEMS_PER_PAGE);
+        setHasMore(data.length === ITEMS_PER_PAGE);
         if (count !== null) setTotalCount(count);
       }
     } catch (error) {
       console.error('Error fetching products:', error);
-      setFetchError((error as { message?: string })?.message || 'Не вдалося завантажити каталог. Спробуйте пізніше.');
-      if (isInitial) { setProducts([]); setTotalCount(0); setHasMore(false); }
     } finally {
       setLoading(false);
       setLoadingMore(false);
@@ -154,7 +288,7 @@ export const HomePage: React.FC = () => {
   useEffect(() => {
     setPage(0);
     fetchProducts(0, true);
-  }, [mode, searchQuery, selectedCategory, priceRange[0], priceRange[1], JSON.stringify(selectedBrands), sortBy]);
+  }, [mode, debouncedSearch, selectedCategory, priceRange[0], priceRange[1], JSON.stringify(selectedBrands), sortBy]);
 
   const loadMore = () => {
     const nextPage = page + 1;
@@ -201,8 +335,15 @@ export const HomePage: React.FC = () => {
         } catch {}
       }
     };
+    if (totalCount === 0 && !loading) {
+      setAvailableBrands([]);
+      try {
+        localStorage.removeItem(`autoplumb_brands_v2_${mode}`);
+      } catch {}
+      return;
+    }
     fetchBrands();
-  }, [mode]);
+  }, [mode, totalCount, loading]);
 
   useEffect(() => {
     const handleOpenFilters = () => setIsFilterOpen(true);
@@ -217,7 +358,7 @@ export const HomePage: React.FC = () => {
 
   return (
     <main>
-      <Hero />
+      {!debouncedSearch && <Hero />}
 
       {/* Single clean featured row */}
       {topRecs.length > 0 && !searchQuery && !selectedCategory && (
@@ -239,13 +380,25 @@ export const HomePage: React.FC = () => {
             <div className="flex-1 min-w-0">
               {/* Quiet Catalog Header Row */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3.5 mb-4 gap-3">
-                <div className="flex items-baseline gap-2.5">
+                <div className="flex items-baseline gap-2.5 flex-wrap">
                   <h2 className="text-lg sm:text-2xl font-display font-bold text-slate-900 dark:text-white tracking-tight">
-                    {selectedCategory || (mode === 'auto' ? 'Автозапчастини' : 'Сантехніка')}
+                    {debouncedSearch
+                      ? `Пошук: «${debouncedSearch}»`
+                      : selectedCategory || (mode === 'auto' ? 'Автозапчастини' : 'Сантехніка')}
                   </h2>
                   <span className="text-xs text-slate-400 dark:text-zinc-500 tabular-nums">
                     {totalCount.toLocaleString('uk-UA')}
                   </span>
+                  {debouncedSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-zinc-400 dark:hover:text-white px-2 py-0.5 rounded-lg bg-white dark:bg-[#181b22] border border-slate-200/80 dark:border-zinc-800 cursor-pointer"
+                    >
+                      <X size={12} />
+                      <span>Скинути</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Single Compact Sort + Filter Row */}
@@ -267,7 +420,7 @@ export const HomePage: React.FC = () => {
 
                   <div className="inline-flex p-1 bg-white dark:bg-[#181b22] border border-slate-200/80 dark:border-zinc-800 rounded-xl text-xs font-medium shrink-0">
                     {[
-                      { id: 'popular', label: 'Популярні' },
+                      { id: 'popular', label: debouncedSearch ? 'За релевантністю' : 'Популярні' },
                       { id: 'price_asc', label: 'Дешевші' },
                       { id: 'price_desc', label: 'Дорожчі' },
                       { id: 'newest', label: 'Новинки' }

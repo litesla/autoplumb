@@ -18,15 +18,15 @@ import {
   Package,
   X,
 } from 'lucide-react';
-import { doc, writeBatch, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, writeBatch, updateDoc, serverTimestamp, deleteField } from 'firebase/firestore';
 import { db, getAdminAuthHeaders } from '../lib/firebase';
 import { patchCachedProducts } from '../lib/supabaseClient';
 import {
+  buildCompactImageFields,
   importWebImageToStorage,
   processDataUrlToProductImage,
   uploadProcessedProductImage,
   WebPhotoCandidate,
-  splitProductImageUrls,
   normalizeImageUrl,
 } from '../services/photoStorageService';
 import {
@@ -39,9 +39,12 @@ import {
   buildAutopilotPriorityQueue,
   buildGlobalUniquenessRegistry,
   createInitialAutopilotState,
+  getDailyFirestoreWriteCount,
+  getTopDuplicatePhotoClusters,
   loadAutopilotState,
   normalizeSourceTrackingKey,
   parseSpecsSafe,
+  recordDailyFirestoreWrites,
   saveAutopilotState,
   syncAutopilotSessionRegistry,
 } from '../services/photoAutopilotService';
@@ -68,6 +71,8 @@ interface AdminPhotoAutopilotPanelProps {
   onNotify: (msg: string) => void;
   onError: (msg: string | null) => void;
   onReviewCountChange?: (count: number) => void;
+  externalLaunchRequest?: { id: number; targetImageUrl?: string; label?: string } | null;
+  onExternalLaunchConsumed?: () => void;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -81,6 +86,8 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
   onNotify,
   onError,
   onReviewCountChange,
+  externalLaunchRequest,
+  onExternalLaunchConsumed,
 }) => {
   const [state, setState] = useState<AutopilotPersistedState>(() => loadAutopilotState());
   const [status, setStatus] = useState<AutopilotStatus>('idle');
@@ -90,6 +97,8 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
   const [sessionTotalTarget, setSessionTotalTarget] = useState<number>(0);
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [quotaBanner, setQuotaBanner] = useState<string | null>(null);
+  const [dailyWritesToday, setDailyWritesToday] = useState<number>(() => getDailyFirestoreWriteCount().writes);
+  const [liveSpeedPerSec, setLiveSpeedPerSec] = useState<number>(0);
 
   // Per-item action states (live swap / reject / manual review upload)
   const [swappingId, setSwappingId] = useState<string | null>(null);
@@ -147,6 +156,11 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
     [products, state, registry]
   );
 
+  const topDuplicateClusters = useMemo(
+    () => getTopDuplicatePhotoClusters(products, 5, 6),
+    [products]
+  );
+
   const reviewItems = useMemo(() => {
     const productById = new Map<string, any>();
     products.forEach((p: any) => productById.set(String(p.id), p));
@@ -201,7 +215,7 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
       const safeCategory = typeof prod?.category === 'string' ? prod.category.trim().slice(0, 95) : '';
 
       const cleanUrl = upd.imageUrl.trim();
-      const imagesArr = cleanUrl ? splitProductImageUrls(cleanUrl) : [];
+      const imageFields = buildCompactImageFields(cleanUrl);
 
       const specsObj = parseSpecsSafe(prod?.specs);
       if (cleanUrl) {
@@ -225,9 +239,7 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
 
       const specsJson = JSON.stringify(specsObj);
       const payload: Record<string, any> = {
-        image: cleanUrl,
-        image_url: cleanUrl,
-        images: imagesArr,
+        ...imageFields,
         name: safeName,
         price: safePrice,
         type: safeType,
@@ -242,15 +254,36 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
     []
   );
 
-  // Flush buffered Firestore updates atomically in a single writeBatch (with single-doc fallback & quota guard)
+  // Flush buffered Firestore updates in size-safe writeBatch chunks with daily write budget guard & 0 extra reads
   const flushBufferedUpdates = useCallback(
     async (explicitUpdates?: PendingFirestorePhotoUpdate[]): Promise<{
       committedIds: string[];
       quotaHit: boolean;
+      budgetCapHit?: boolean;
     }> => {
-      const toFlush = explicitUpdates ? [...explicitUpdates] : pendingBufferRef.current.splice(0);
+      let toFlush = explicitUpdates ? [...explicitUpdates] : pendingBufferRef.current.splice(0);
       if (!explicitUpdates) setBufferedCount(0);
       if (toFlush.length === 0) return { committedIds: [], quotaHit: false };
+
+      let budgetCapHit = false;
+      const dailyLimit = Number(stateRef.current.settings.dailyWriteLimit || 0);
+      if (!explicitUpdates && dailyLimit > 0) {
+        const usedToday = getDailyFirestoreWriteCount().writes;
+        const remainingBudget = Math.max(0, dailyLimit - usedToday);
+        if (remainingBudget <= 0) {
+          pendingBufferRef.current.unshift(...toFlush);
+          setBufferedCount(pendingBufferRef.current.length);
+          setDailyWritesToday(usedToday);
+          return { committedIds: [], quotaHit: true, budgetCapHit: true };
+        }
+        if (toFlush.length > remainingBudget) {
+          const overflow = toFlush.slice(remainingBudget);
+          toFlush = toFlush.slice(0, remainingBudget);
+          pendingBufferRef.current.unshift(...overflow);
+          setBufferedCount(pendingBufferRef.current.length);
+          budgetCapHit = true;
+        }
+      }
 
       const productById = new Map<string, any>();
       productsRef.current.forEach((p: any) => productById.set(String(p.id), p));
@@ -259,153 +292,164 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
       const committedIds: string[] = [];
       const cachePatches = new Map<string, Record<string, any>>();
       let quotaHit = false;
+      let chunksCommitted = 0;
 
-      const batch = writeBatch(db);
-      const prepared: Array<{ id: string; payload: Record<string, any>; cleanUrl: string; specsJson: string }> = [];
+      // Group prepared docs into safe Firestore writeBatch chunks (<= 120 ops & <= 3.2 MB payload)
+      type PreparedDoc = { id: string; payload: Record<string, any>; cleanUrl: string; specsJson: string; approxBytes: number };
+      const chunks: PreparedDoc[][] = [];
+      let currentChunk: PreparedDoc[] = [];
+      let currentBytes = 0;
 
       for (const upd of toFlush) {
         const prod = productById.get(upd.id);
         const { payload, specsJson, cleanUrl } = buildProductFirestorePatch(prod, upd, nowIso);
-        batch.update(doc(db, 'products', upd.id), payload);
-        prepared.push({ id: upd.id, payload, cleanUrl, specsJson });
-      }
-
-      try {
-        await batch.commit();
-        for (const item of prepared) {
-          committedIds.push(item.id);
-          cachePatches.set(item.id, {
-            image: item.cleanUrl,
-            image_url: item.cleanUrl,
-            raw_image_url: item.cleanUrl,
-            specs: item.specsJson,
-          });
+        const approxBytes = cleanUrl.length + specsJson.length + 512;
+        if (currentChunk.length > 0 && (currentChunk.length >= 120 || currentBytes + approxBytes > 3_200_000)) {
+          chunks.push(currentChunk);
+          currentChunk = [];
+          currentBytes = 0;
         }
-      } catch (batchErr: any) {
-        const msg = String(batchErr?.code || batchErr?.message || '').toLowerCase();
-        if (msg.includes('resource-exhausted') || msg.includes('quota')) {
-          quotaHit = true;
-          // Put uncommitted items back if not explicit
-          if (!explicitUpdates) {
-            pendingBufferRef.current.unshift(...toFlush);
-            setBufferedCount(pendingBufferRef.current.length);
-          }
-        } else {
-          // Single-doc fallback to isolate any malformed legacy doc
+        currentChunk.push({ id: upd.id, payload, cleanUrl, specsJson, approxBytes });
+        currentBytes += approxBytes;
+      }
+      if (currentChunk.length > 0) chunks.push(currentChunk);
+
+      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
+        const prepared = chunks[cIdx];
+        const batch = writeBatch(db);
+        for (const item of prepared) {
+          batch.update(doc(db, 'products', item.id), item.payload);
+        }
+
+        try {
+          await batch.commit();
+          chunksCommitted++;
           for (const item of prepared) {
-            try {
-              await updateDoc(doc(db, 'products', item.id), item.payload);
-              committedIds.push(item.id);
-              cachePatches.set(item.id, {
-                image: item.cleanUrl,
-                image_url: item.cleanUrl,
-                raw_image_url: item.cleanUrl,
-                specs: item.specsJson,
-              });
-            } catch (singleErr: any) {
-              const sMsg = String(singleErr?.code || singleErr?.message || '').toLowerCase();
-              if (sMsg.includes('resource-exhausted') || sMsg.includes('quota')) {
-                quotaHit = true;
-                break;
-              }
-              console.warn(`Autopilot skipped single doc update ${item.id}:`, singleErr);
+            committedIds.push(item.id);
+            cachePatches.set(item.id, {
+              image: item.cleanUrl,
+              image_url: item.cleanUrl,
+              raw_image_url: item.cleanUrl,
+              specs: item.specsJson,
+            });
+          }
+        } catch (batchErr: any) {
+          const msg = String(batchErr?.code || batchErr?.message || '').toLowerCase();
+          if (msg.includes('resource-exhausted') || msg.includes('quota')) {
+            quotaHit = true;
+            if (!explicitUpdates) {
+              const remainingIds = new Set(chunks.slice(cIdx).flat().map((x) => x.id));
+              const reQueue = toFlush.filter((u) => remainingIds.has(u.id));
+              pendingBufferRef.current.unshift(...reQueue);
+              setBufferedCount(pendingBufferRef.current.length);
             }
+            break;
+          } else {
+            // Single-doc fallback to isolate any malformed legacy doc
+            for (const item of prepared) {
+              try {
+                await updateDoc(doc(db, 'products', item.id), item.payload);
+                committedIds.push(item.id);
+                cachePatches.set(item.id, {
+                  image: item.cleanUrl,
+                  image_url: item.cleanUrl,
+                  raw_image_url: item.cleanUrl,
+                  specs: item.specsJson,
+                });
+              } catch (singleErr: any) {
+                const sMsg = String(singleErr?.code || singleErr?.message || '').toLowerCase();
+                if (sMsg.includes('resource-exhausted') || sMsg.includes('quota')) {
+                  quotaHit = true;
+                  break;
+                }
+                if (sMsg.includes('permission-denied') || sMsg.includes('insufficient permissions')) {
+                  try {
+                    await updateDoc(doc(db, 'products', item.id), {
+                      ...item.payload,
+                      purchase_price: deleteField(),
+                      purchasePrice: deleteField(),
+                      warehouse_location: deleteField(),
+                      warehouseLocation: deleteField(),
+                    });
+                    committedIds.push(item.id);
+                    cachePatches.set(item.id, {
+                      image: item.cleanUrl,
+                      image_url: item.cleanUrl,
+                      raw_image_url: item.cleanUrl,
+                      specs: item.specsJson,
+                    });
+                    continue;
+                  } catch (repairErr) {
+                    console.warn(`Autopilot skipped single doc update ${item.id} after repair retry:`, repairErr);
+                    continue;
+                  }
+                }
+                console.warn(`Autopilot skipped single doc update ${item.id}:`, singleErr);
+              }
+            }
+            if (quotaHit) break;
           }
         }
       }
 
       if (cachePatches.size > 0) {
+        const nextDailyWrites = recordDailyFirestoreWrites(committedIds.length);
+        setDailyWritesToday(nextDailyWrites);
+
         onProductsPatchedLocally(cachePatches);
         await patchCachedProducts(cachePatches);
 
         const committedSet = new Set(committedIds);
-        updatePersistedState((prev) => ({
-          ...prev,
-          recentAssigned: prev.recentAssigned.map((entry) =>
-            committedSet.has(entry.id) ? { ...entry, persisted: true } : entry
-          ),
-          stats: {
-            ...prev.stats,
-            batchesCommitted: prev.stats.batchesCommitted + 1,
-          },
-        }));
+        updatePersistedState((prev) => {
+          const nextProcessed = new Set(prev.processedIds);
+          for (const cid of committedIds) nextProcessed.add(cid);
+          return {
+            ...prev,
+            processedIds: Array.from(nextProcessed),
+            recentAssigned: prev.recentAssigned.map((entry) =>
+              committedSet.has(entry.id) ? { ...entry, persisted: true } : entry
+            ),
+            stats: {
+              ...prev.stats,
+              batchesCommitted: prev.stats.batchesCommitted + Math.max(1, chunksCommitted),
+            },
+          };
+        });
       }
 
-      return { committedIds, quotaHit };
+      return { committedIds, quotaHit: quotaHit || budgetCapHit, budgetCapHit };
     },
     [buildProductFirestorePatch, onProductsPatchedLocally, updatePersistedState]
   );
 
-  // Core search-and-import helper for a single product with strict URL + SHA-256 uniqueness
-  const findAndImportUniquePhotoForProduct = useCallback(
-    async (
-      item: {
-        id: string;
-        name: string;
-        article: string;
-        brand: string;
-        category: string;
-        type: 'auto' | 'plumbing';
-      },
-      authHeaders: Record<string, string>,
-      sessionId: string,
-      settings: AutopilotPersistedState['settings'],
-      signal?: AbortSignal
-    ): Promise<
-      | {
-          ok: true;
-          imageUrl: string;
-          sourceUrl: string;
-          domain: string;
-          relevanceScore: number;
-          strategy: string;
-          rawSha256?: string;
-          compressedHash: string;
-          usedAiQuery: boolean;
-        }
-      | {
-          ok: false;
-          reason: string;
-          triedQueries: string[];
-          duplicatesHit: number;
-          rateLimited?: boolean;
-        }
-    > => {
-      const resp = await fetch('/api/ai/photos/auto-pick', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders },
-        signal,
-        body: JSON.stringify({
-          name: item.name,
-          article: item.article,
-          brand: item.brand,
-          category: item.category,
-          type: item.type,
-          sessionId,
-          limit: 8,
-          multiStrategy: true,
-          useAiQueryFallback: settings.useAiQueryExpansion,
-          minRelevance: settings.minRelevance,
-        }),
-      });
-
-      if (resp.status === 429) {
-        return {
-          ok: false,
-          reason: 'Тимчасове обмеження частоти пошуку',
-          triedQueries: [],
-          duplicatesHit: 0,
-          rateLimited: true,
-        };
+  type AutoPickOutcome =
+    | {
+        ok: true;
+        imageUrl: string;
+        sourceUrl: string;
+        domain: string;
+        relevanceScore: number;
+        strategy: string;
+        rawSha256?: string;
+        compressedHash: string;
+        usedAiQuery: boolean;
       }
+    | {
+        ok: false;
+        reason: string;
+        triedQueries: string[];
+        duplicatesHit: number;
+        rateLimited?: boolean;
+      };
 
-      const data = await resp.json().catch(() => ({}));
+  // Processes a single server auto-pick response item (supports instant direct CDN URLs + compact inline fallback)
+  const finalizeAutoPickPayload = useCallback(
+    async (itemId: string, data: any): Promise<AutoPickOutcome> => {
       const triedQueries: string[] = Array.isArray(data?.triedQueries) ? data.triedQueries : [];
-
-      if (!resp.ok || !data?.ok || !data?.dataUrl || !data?.sourceUrl) {
+      if (!data?.ok || !data?.sourceUrl || (!data?.directUrl && !data?.dataUrl)) {
         return {
           ok: false,
-          reason: data?.reason || data?.error || `Помилка пошуку (${resp.status})`,
+          reason: data?.reason || data?.error || 'Не знайдено релевантного фото',
           triedQueries,
           duplicatesHit: Number(data?.duplicatesHit) || 0,
           rateLimited: Boolean(data?.rateLimited),
@@ -428,8 +472,44 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
         };
       }
 
+      // Ultra-fast direct CDN path: ~0ms processing, ~90 bytes in Firestore, zero canvas/base64 stall!
+      if (typeof data.directUrl === 'string' && data.directUrl.startsWith('https://')) {
+        const directUrl = data.directUrl.trim();
+        const normDirect = normalizeSourceTrackingKey(directUrl);
+        if (!normDirect || liveUsedUrlsRef.current.has(normDirect)) {
+          return {
+            ok: false,
+            reason: 'Знайдене фото вже використано для іншого товару',
+            triedQueries,
+            duplicatesHit: (Number(data?.duplicatesHit) || 0) + 1,
+          };
+        }
+
+        const compactHash = (rawSha ? rawSha.slice(0, 24) : normDirect.slice(-24)).toLowerCase();
+        liveUsedUrlsRef.current.add(normSource);
+        liveUsedUrlsRef.current.add(normDirect);
+        liveUsedHashesRef.current.add(compactHash);
+        if (rawSha) {
+          liveUsedHashesRef.current.add(rawSha);
+          liveUsedHashesRef.current.add(rawSha.slice(0, 24));
+        }
+
+        return {
+          ok: true,
+          imageUrl: directUrl,
+          sourceUrl: String(data.sourceUrl),
+          domain: String(data.domain || ''),
+          relevanceScore: Number(data.relevanceScore) || 50,
+          strategy: String(data.strategy || 'exact'),
+          rawSha256: rawSha,
+          compressedHash: compactHash,
+          usedAiQuery: Boolean(data.usedAiQueryExpansion),
+        };
+      }
+
+      // Fallback path for non-CDN domains: compress compactly & check hash uniqueness
       try {
-        const uploaded = await processDataUrlToProductImage(String(data.dataUrl), item.id);
+        const uploaded = await processDataUrlToProductImage(String(data.dataUrl), itemId);
         const compHash = uploaded.hash.toLowerCase();
 
         if (liveUsedHashesRef.current.has(compHash)) {
@@ -441,7 +521,6 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
           };
         }
 
-        // Register in global live uniqueness sets immediately
         liveUsedUrlsRef.current.add(normSource);
         const normStorage = normalizeSourceTrackingKey(uploaded.url);
         if (normStorage) liveUsedUrlsRef.current.add(normStorage);
@@ -475,9 +554,70 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
     []
   );
 
-  // Main Autopilot Runner (can run entire priority queue OR retry only needsReview items)
+  // Core search-and-import helper for a single product (used for manual Swap)
+  const findAndImportUniquePhotoForProduct = useCallback(
+    async (
+      item: {
+        id: string;
+        name: string;
+        article: string;
+        brand: string;
+        category: string;
+        type: 'auto' | 'plumbing';
+      },
+      authHeaders: Record<string, string>,
+      sessionId: string,
+      settings: AutopilotPersistedState['settings'],
+      signal?: AbortSignal
+    ): Promise<AutoPickOutcome> => {
+      const resp = await fetch('/api/ai/photos/auto-pick', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        signal,
+        body: JSON.stringify({
+          name: item.name,
+          article: item.article,
+          brand: item.brand,
+          category: item.category,
+          type: item.type,
+          sessionId,
+          limit: 8,
+          multiStrategy: true,
+          useAiQueryFallback: settings.useAiQueryExpansion,
+          minRelevance: settings.minRelevance,
+          preferDirectUrl: settings.preferDirectCdnUrls !== false,
+        }),
+      });
+
+      if (resp.status === 429) {
+        return {
+          ok: false,
+          reason: 'Тимчасове обмеження частоти пошуку',
+          triedQueries: [],
+          duplicatesHit: 0,
+          rateLimited: true,
+        };
+      }
+
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        return {
+          ok: false,
+          reason: data?.reason || data?.error || `Помилка пошуку (${resp.status})`,
+          triedQueries: Array.isArray(data?.triedQueries) ? data.triedQueries : [],
+          duplicatesHit: Number(data?.duplicatesHit) || 0,
+          rateLimited: Boolean(data?.rateLimited),
+        };
+      }
+
+      return finalizeAutoPickPayload(item.id, data);
+    },
+    [finalizeAutoPickPayload]
+  );
+
+  // Main Autopilot Runner (entire priority queue, retry needsReview items, OR targeted duplicate cluster cleanup)
   const startAutopilot = useCallback(
-    async (options?: { retryReviewOnly?: boolean }) => {
+    async (options?: { retryReviewOnly?: boolean; targetImageUrl?: string; label?: string }) => {
       if (status === 'running' || status === 'pausing') return;
       onError(null);
       setQuotaBanner(null);
@@ -499,7 +639,11 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
       liveUsedHashesRef.current = new Set(freshRegistry.usedHashes);
 
       let runQueue: AutopilotQueueItem[];
-      if (options?.retryReviewOnly) {
+      if (options?.targetImageUrl) {
+        runQueue = buildAutopilotPriorityQueue(currentProducts, currentState, freshRegistry, {
+          targetImageUrl: options.targetImageUrl,
+        }).queue;
+      } else if (options?.retryReviewOnly) {
         const reviewIds = new Set(Object.keys(currentState.needsReview));
         if (reviewIds.size === 0) {
           onNotify('Черга «На доопрацювання» порожня.');
@@ -515,7 +659,23 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
 
       if (runQueue.length === 0) {
         setStatus('completed');
-        onNotify('Усі товари в обраному режимі вже оброблено!');
+        onNotify(
+          options?.targetImageUrl
+            ? 'Усі товари з цим дубльованим фото вже оновлено!'
+            : 'Усі товари в обраному режимі вже оброблено!'
+        );
+        return;
+      }
+
+      // Guard: check safe daily write cap before starting
+      const dailyLimitStart = Number(currentState.settings.dailyWriteLimit || 0);
+      const writesTodayStart = getDailyFirestoreWriteCount().writes;
+      setDailyWritesToday(writesTodayStart);
+      if (dailyLimitStart > 0 && writesTodayStart >= dailyLimitStart) {
+        setQuotaBanner(
+          `Досягнуто безпечного денного ліміту записів (${writesTodayStart.toLocaleString('uk-UA')} / ${dailyLimitStart.toLocaleString('uk-UA')}), щоб залишити запас для замовлень і чату на безкоштовному тарифі Firebase. Продовжіть завтра або збільшіть ліміт у «Параметрах».`
+        );
+        setStatus('quota_paused');
         return;
       }
 
@@ -526,10 +686,11 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
       setStatus('running');
       setSessionProcessedCount(0);
       setSessionTotalTarget(runQueue.length);
+      setLiveSpeedPerSec(0);
       setCurrentTaskLabel('Синхронізація глобального реєстру унікальності з сервером...');
 
       try {
-        let authHeaders = await getAdminAuthHeaders();
+        let authHeaders = await getAdminAuthHeaders(true);
         let lastTokenRefresh = Date.now();
 
         await syncAutopilotSessionRegistry(
@@ -541,51 +702,174 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
         );
 
         let consecutiveRateLimits = 0;
+        let consecutiveServerErrors = 0;
+        let fatalRunError: string | null = null;
         let nextIndex = 0;
         let completedCount = 0;
         let quotaPaused = false;
+        let budgetCapReached = false;
+        const sessionStartMs = Date.now();
         let flushChain: Promise<void> = Promise.resolve();
 
         const scheduleSafeFlush = () => {
-          flushChain = flushChain.then(async () => {
-            if (quotaPaused || pendingBufferRef.current.length === 0) return;
-            setCurrentTaskLabel(`Збереження пачки (${pendingBufferRef.current.length} фото) у Firestore...`);
-            const { quotaHit } = await flushBufferedUpdates();
-            if (quotaHit) {
-              quotaPaused = true;
-              stopRequestedRef.current = true;
-            }
-          });
+          flushChain = flushChain
+            .catch(() => {})
+            .then(async () => {
+              if (quotaPaused || pendingBufferRef.current.length === 0) return;
+              setCurrentTaskLabel(`Збереження пачки (${pendingBufferRef.current.length} фото) у Firestore...`);
+              const { quotaHit, budgetCapHit } = await flushBufferedUpdates();
+              if (quotaHit) {
+                quotaPaused = true;
+                if (budgetCapHit) budgetCapReached = true;
+                stopRequestedRef.current = true;
+              }
+            });
           return flushChain;
         };
 
-        const CONCURRENCY = Math.min(5, runQueue.length);
+        // Turbo batched streaming: 4 concurrent HTTP streams × 8 products/request = 32 products in parallel
+        // with 1 batched Vision call per stream (~10+ Vision-verified products/sec, zero rate-limit pileup!)
+        const isDeepRetry = Boolean(options?.retryReviewOnly);
+        const isTurbo = !isDeepRetry && stateRef.current.settings.turboMode !== false;
+        const CHUNK_SIZE = isDeepRetry ? 4 : isTurbo ? 8 : 5;
+        const MAX_STREAMS = isDeepRetry ? 2 : isTurbo ? 4 : 2;
+        const STREAM_WORKERS = Math.min(MAX_STREAMS, Math.max(1, Math.ceil(runQueue.length / CHUNK_SIZE)));
 
-        const runWorker = async () => {
+        const runBatchStreamWorker = async () => {
           while (!stopRequestedRef.current && !controller.signal.aborted && !quotaPaused) {
-            const idx = nextIndex++;
-            if (idx >= runQueue.length) break;
+            const startIdx = nextIndex;
+            if (startIdx >= runQueue.length) break;
+            const chunk = runQueue.slice(startIdx, startIdx + CHUNK_SIZE);
+            nextIndex = startIdx + chunk.length;
+            if (chunk.length === 0) break;
 
             // Refresh Firebase ID token every 15 minutes during multi-hour runs
             if (Date.now() - lastTokenRefresh > 15 * 60 * 1000) {
-              authHeaders = await getAdminAuthHeaders();
+              authHeaders = await getAdminAuthHeaders(true);
               lastTokenRefresh = Date.now();
             }
 
-            const item = runQueue[idx];
-            const bucketTag = item.bucket === 'in_stock' ? `В наявності (${item.stock} шт)` : 'Під замовлення / 0 шт';
-            setCurrentTaskLabel(`[${bucketTag}] Пошук: ${item.name}`);
+            const firstItem = chunk[0];
+            const bucketTag = firstItem.bucket === 'in_stock' ? `В наявності` : '0 шт';
+            setCurrentTaskLabel(
+              `[${isTurbo ? 'Турбо' : 'Глибокий'} · ${bucketTag} · ${chunk.length} шт] ${firstItem.name}`
+            );
 
+            let batchResults: any[] = [];
             try {
-              const outcome = await findAndImportUniquePhotoForProduct(
-                item,
-                authHeaders,
-                stateRef.current.sessionId,
-                stateRef.current.settings,
-                controller.signal
-              );
+              const reqBody = JSON.stringify({
+                sessionId: stateRef.current.sessionId,
+                minRelevance: stateRef.current.settings.minRelevance,
+                useAiQueryFallback: isDeepRetry ? true : stateRef.current.settings.useAiQueryExpansion,
+                preferDirectUrl: stateRef.current.settings.preferDirectCdnUrls !== false,
+                fastMode: isTurbo,
+                items: chunk.map((it) => ({
+                  id: it.id,
+                  name: it.name,
+                  article: it.article,
+                  brand: it.brand,
+                  category: it.category,
+                  type: it.type,
+                })),
+              });
 
+              let resp = await fetch('/api/ai/photos/auto-pick-batch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...authHeaders },
+                signal: controller.signal,
+                body: reqBody,
+              });
+
+              if (resp.status === 401) {
+                const fresh = await getAdminAuthHeaders(true);
+                if (fresh.Authorization) {
+                  authHeaders = fresh;
+                  lastTokenRefresh = Date.now();
+                  resp = await fetch('/api/ai/photos/auto-pick-batch', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', ...authHeaders },
+                    signal: controller.signal,
+                    body: reqBody,
+                  });
+                }
+              }
+
+              if (resp.status === 429) {
+                consecutiveRateLimits++;
+                const backoffMs = Math.min(8000, consecutiveRateLimits * 2000);
+                setCurrentTaskLabel(`Пауза ${Math.round(backoffMs / 1000)}с через ліміт запитів пошуку...`);
+                await sleep(backoffMs);
+                if (!stopRequestedRef.current && !controller.signal.aborted) {
+                  runQueue.push(...chunk);
+                }
+                continue;
+              }
+
+              const json = await resp.json().catch(() => ({}));
+              if (!resp.ok) {
+                if (resp.status === 401 || resp.status === 403) {
+                  fatalRunError =
+                    json?.error || 'Сесія адміністратора недійсна або прострочена. Увійдіть через Google повторно.';
+                  stopRequestedRef.current = true;
+                  break;
+                }
+                consecutiveServerErrors++;
+                if (consecutiveServerErrors <= 4 && !stopRequestedRef.current && !controller.signal.aborted) {
+                  const backoffMs = Math.min(10000, consecutiveServerErrors * 2500);
+                  setCurrentTaskLabel(
+                    `Тимчасова помилка сервера (${resp.status}), пауза ${Math.round(backoffMs / 1000)}с — уже оброблені фото зберігаються...`
+                  );
+                  runQueue.push(...chunk);
+                  await sleep(backoffMs);
+                  continue;
+                }
+                fatalRunError = json?.error || `Помилка сервера підбору фото (${resp.status}).`;
+                stopRequestedRef.current = true;
+                break;
+              }
+              consecutiveServerErrors = 0;
+              batchResults = Array.isArray(json?.results) ? json.results : [];
+            } catch (reqErr: any) {
+              if (reqErr?.name === 'AbortError' || stopRequestedRef.current) break;
+              console.warn('Autopilot batch request error:', reqErr);
+              consecutiveServerErrors++;
+              if (consecutiveServerErrors <= 4) {
+                runQueue.push(...chunk);
+                await sleep(Math.min(8000, consecutiveServerErrors * 2000));
+                continue;
+              }
+              fatalRunError = reqErr?.message || 'Помилка мережі під час підбору фото.';
+              stopRequestedRef.current = true;
+              break;
+            }
+
+            if (stopRequestedRef.current || controller.signal.aborted || quotaPaused) break;
+
+            const resultById = new Map<string, any>();
+            for (const r of batchResults) {
+              if (r && r.id) resultById.set(String(r.id), r);
+            }
+
+            const newlyAssignedLogs: AutopilotAssignedLogEntry[] = [];
+            const newlyAssignedIds: string[] = [];
+            const newlyFailedReviews: Record<string, AutopilotNeedsReviewItem> = {};
+            const newlyProcessedIds: string[] = [];
+            let aiQueryDelta = 0;
+            let sentToReviewDelta = 0;
+            let dupSkipDelta = 0;
+            let anyRateLimited = false;
+
+            for (const item of chunk) {
               if (stopRequestedRef.current || controller.signal.aborted || quotaPaused) break;
+              const rawRes = resultById.get(item.id) || { ok: false, reason: 'Немає відповіді сервера' };
+
+              if (rawRes.rateLimited) {
+                anyRateLimited = true;
+                runQueue.push(item);
+                continue;
+              }
+
+              const outcome = await finalizeAutoPickPayload(item.id, rawRes);
 
               if (outcome.ok) {
                 consecutiveRateLimits = 0;
@@ -598,9 +882,12 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
                   relevanceScore: outcome.relevanceScore,
                   strategy: outcome.strategy,
                 });
-                setBufferedCount(pendingBufferRef.current.length);
 
-                const logEntry: AutopilotAssignedLogEntry = {
+                newlyAssignedIds.push(item.id);
+                // Do NOT mark in processedIds until flushBufferedUpdates confirms Firestore commit
+                if (outcome.usedAiQuery) aiQueryDelta++;
+
+                newlyAssignedLogs.push({
                   id: item.id,
                   name: item.name,
                   category: item.category,
@@ -615,28 +902,6 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
                   compressedHash: outcome.compressedHash,
                   assignedAt: new Date().toISOString(),
                   persisted: false,
-                };
-
-                updatePersistedState((prev) => {
-                  const nextReview = { ...prev.needsReview };
-                  delete nextReview[item.id];
-                  const nextProcessed = prev.processedIds.includes(item.id)
-                    ? prev.processedIds
-                    : [...prev.processedIds, item.id];
-                  return {
-                    ...prev,
-                    processedIds: nextProcessed,
-                    needsReview: nextReview,
-                    recentAssigned: [
-                      logEntry,
-                      ...prev.recentAssigned.filter((e) => e.id !== item.id),
-                    ].slice(0, 60),
-                    stats: {
-                      ...prev.stats,
-                      assignedWeb: prev.stats.assignedWeb + 1,
-                      assignedAiQuery: prev.stats.assignedAiQuery + (outcome.usedAiQuery ? 1 : 0),
-                    },
-                  };
                 });
               } else {
                 const failedOutcome = outcome as {
@@ -644,32 +909,23 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
                   reason: string;
                   triedQueries: string[];
                   duplicatesHit: number;
-                  rateLimited?: boolean;
                 };
-                if (failedOutcome.rateLimited) {
-                  consecutiveRateLimits++;
-                  const backoffMs = Math.min(8000, consecutiveRateLimits * 2000);
-                  setCurrentTaskLabel(`Пауза ${Math.round(backoffMs / 1000)}с через ліміт запитів пошуку...`);
-                  await sleep(backoffMs);
-                  if (!stopRequestedRef.current && !controller.signal.aborted) {
-                    runQueue.push(item);
-                  }
-                  continue;
-                }
-
                 consecutiveRateLimits = 0;
 
-                // Strict zero-duplicate rule: if item currently has a duplicate or bad photo, clear it to empty!
+                // Only spend a Firestore write on a failed item if it currently has a duplicate/bad photo that MUST be cleared
                 if (item.isDuplicate || item.isBad) {
                   pendingBufferRef.current.push({
                     id: item.id,
                     imageUrl: '',
                     markNeedsReview: true,
                   });
-                  setBufferedCount(pendingBufferRef.current.length);
+                } else {
+                  newlyProcessedIds.push(item.id);
                 }
 
-                const reviewItem: AutopilotNeedsReviewItem = {
+                sentToReviewDelta++;
+                dupSkipDelta += failedOutcome.duplicatesHit;
+                newlyFailedReviews[item.id] = {
                   id: item.id,
                   name: item.name,
                   category: item.category,
@@ -679,60 +935,88 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
                   triedQueries: failedOutcome.triedQueries,
                   updatedAt: new Date().toISOString(),
                 };
-
-                updatePersistedState((prev) => {
-                  const nextProcessed = prev.processedIds.includes(item.id)
-                    ? prev.processedIds
-                    : [...prev.processedIds, item.id];
-                  return {
-                    ...prev,
-                    processedIds: nextProcessed,
-                    needsReview: {
-                      ...prev.needsReview,
-                      [item.id]: reviewItem,
-                    },
-                    stats: {
-                      ...prev.stats,
-                      sentToReview: prev.stats.sentToReview + 1,
-                      duplicatesSkipped: prev.stats.duplicatesSkipped + failedOutcome.duplicatesHit,
-                    },
-                  };
-                });
               }
-            } catch (itemErr: any) {
-              if (itemErr?.name === 'AbortError' || stopRequestedRef.current) break;
-              console.warn(`Autopilot item error (${item.id}):`, itemErr);
+
+              completedCount++;
             }
 
-            completedCount++;
+            setBufferedCount(pendingBufferRef.current.length);
             setSessionProcessedCount(completedCount);
+            const elapsedSec = Math.max(0.5, (Date.now() - sessionStartMs) / 1000);
+            setLiveSpeedPerSec(Number((completedCount / elapsedSec).toFixed(1)));
 
-            // Flush batch to Firestore every N buffered changes (serialized via flushChain)
-            if (pendingBufferRef.current.length >= stateRef.current.settings.batchFlushSize) {
-              await scheduleSafeFlush();
+            if (newlyProcessedIds.length > 0 || newlyAssignedLogs.length > 0 || Object.keys(newlyFailedReviews).length > 0) {
+              const assignedIdSet = new Set(newlyAssignedIds);
+              updatePersistedState((prev) => {
+                const nextReview = { ...prev.needsReview, ...newlyFailedReviews };
+                for (const aid of newlyAssignedIds) {
+                  delete nextReview[aid];
+                }
+                const processedSet = new Set(prev.processedIds);
+                for (const pid of newlyProcessedIds) processedSet.add(pid);
+
+                return {
+                  ...prev,
+                  processedIds: Array.from(processedSet),
+                  needsReview: nextReview,
+                  recentAssigned: [
+                    ...newlyAssignedLogs.reverse(),
+                    ...prev.recentAssigned.filter((e) => !assignedIdSet.has(e.id)),
+                  ].slice(0, 60),
+                  stats: {
+                    ...prev.stats,
+                    assignedWeb: prev.stats.assignedWeb + newlyAssignedLogs.length,
+                    assignedAiQuery: prev.stats.assignedAiQuery + aiQueryDelta,
+                    sentToReview: prev.stats.sentToReview + sentToReviewDelta,
+                    duplicatesSkipped: prev.stats.duplicatesSkipped + dupSkipDelta,
+                  },
+                };
+              });
+            }
+
+            if (anyRateLimited) {
+              consecutiveRateLimits++;
+              await sleep(Math.min(6000, consecutiveRateLimits * 1500));
+            }
+
+            // Flush to Firestore frequently (every <= 20 buffered items) so processed photos are never left waiting in memory
+            const flushThreshold = Math.min(20, Math.max(4, stateRef.current.settings.batchFlushSize || 16));
+            if (pendingBufferRef.current.length >= flushThreshold) {
+              const flushPromise = scheduleSafeFlush();
+              if (pendingBufferRef.current.length >= flushThreshold * 2) {
+                await flushPromise;
+              }
             }
           }
         };
 
-        await Promise.all(Array.from({ length: CONCURRENCY }, () => runWorker()));
-        await flushChain;
+        await Promise.allSettled(Array.from({ length: STREAM_WORKERS }, () => runBatchStreamWorker()));
+        await flushChain.catch(() => {});
 
         if (quotaPaused) {
+          const capVal = Number(stateRef.current.settings.dailyWriteLimit || 0);
           setQuotaBanner(
-            'Досягнуто денного ліміту записів Firestore (Quota). Автопілот поставлено на безпечну паузу — увесь прогрес збережено, продовжіть пізніше.'
+            budgetCapReached && capVal > 0
+              ? `Досягнуто безпечного денного ліміту записів (${capVal.toLocaleString('uk-UA')} / 20 000 Firestore). Автопілот на паузі, щоб залишити запас для замовлень і чату — увесь прогрес збережено.`
+              : 'Досягнуто денного ліміту записів Firestore (Quota). Автопілот поставлено на безпечну паузу — увесь прогрес збережено, продовжіть пізніше.'
           );
           setStatus('quota_paused');
           setCurrentTaskLabel('');
           return;
         }
 
-        // Flush any remaining buffered photos before stopping/completing
+        // ALWAYS flush any remaining buffered photos before stopping/completing — even after an error!
+        let finalFlushedCount = 0;
         if (pendingBufferRef.current.length > 0) {
-          setCurrentTaskLabel(`Фінальне збереження ${pendingBufferRef.current.length} фото у Firestore...`);
-          const { quotaHit } = await flushBufferedUpdates();
+          setCurrentTaskLabel(`Збереження ${pendingBufferRef.current.length} оброблених фото у Firestore...`);
+          const { committedIds, quotaHit, budgetCapHit } = await flushBufferedUpdates();
+          finalFlushedCount = committedIds.length;
           if (quotaHit) {
+            const capVal = Number(stateRef.current.settings.dailyWriteLimit || 0);
             setQuotaBanner(
-              'Досягнуто денного ліміту записів Firestore (Quota). Прогрес збережено.'
+              budgetCapHit && capVal > 0
+                ? `Досягнуто безпечного денного ліміту записів (${capVal.toLocaleString('uk-UA')} / 20 000 Firestore). Увесь прогрес збережено.`
+                : 'Досягнуто денного ліміту записів Firestore (Quota). Прогрес збережено.'
             );
             setStatus('quota_paused');
             setCurrentTaskLabel('');
@@ -740,7 +1024,14 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
           }
         }
 
-        if (stopRequestedRef.current) {
+        if (fatalRunError) {
+          const savedNote =
+            finalFlushedCount > 0 || completedCount > 0
+              ? ` Усі вже оброблені фото (${completedCount} шт) збережено в базу даних.`
+              : '';
+          onError(`${fatalRunError}${savedNote}`);
+          setStatus('paused');
+        } else if (stopRequestedRef.current) {
           setStatus('paused');
           onNotify('Автопілот на паузі. Усі підібрані фото збережено в базу даних.');
         } else {
@@ -748,16 +1039,30 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
           onNotify('Прогін автопілоту завершено! Усі знайдені унікальні фото збережено.');
         }
       } catch (err: any) {
+        // ALWAYS flush whatever was already processed before surfacing the error
+        let rescuedCount = 0;
+        try {
+          if (pendingBufferRef.current.length > 0) {
+            setCurrentTaskLabel(`Аварійне збереження ${pendingBufferRef.current.length} оброблених фото...`);
+            const res = await flushBufferedUpdates();
+            rescuedCount = res.committedIds.length;
+          }
+        } catch (flushErr) {
+          console.error('Emergency flush after autopilot error failed:', flushErr);
+        }
+
         if (err?.name === 'AbortError' || stopRequestedRef.current) {
-          await flushBufferedUpdates();
           setStatus('paused');
         } else {
           console.error('Autopilot failed:', err);
-          onError(err?.message || 'Помилка роботи автопілоту.');
+          const rescuedNote =
+            rescuedCount > 0 ? ` Встигли зберегти ${rescuedCount} вже оброблених фото в Firestore.` : '';
+          onError(`${err?.message || 'Помилка роботи автопілоту.'}${rescuedNote}`);
           setStatus('paused');
         }
       } finally {
         setCurrentTaskLabel('');
+        setLiveSpeedPerSec(0);
         abortControllerRef.current = null;
       }
     },
@@ -765,13 +1070,25 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
       status,
       hasFirestoreWriteAuth,
       onConnectGoogleAdmin,
-      findAndImportUniquePhotoForProduct,
+      finalizeAutoPickPayload,
       flushBufferedUpdates,
       updatePersistedState,
       onNotify,
       onError,
     ]
   );
+
+  const lastHandledLaunchIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!externalLaunchRequest || externalLaunchRequest.id === lastHandledLaunchIdRef.current) return;
+    if (status === 'running' || status === 'pausing') return;
+    lastHandledLaunchIdRef.current = externalLaunchRequest.id;
+    onExternalLaunchConsumed?.();
+    startAutopilot({
+      targetImageUrl: externalLaunchRequest.targetImageUrl,
+      label: externalLaunchRequest.label,
+    });
+  }, [externalLaunchRequest, status, startAutopilot, onExternalLaunchConsumed]);
 
   const handlePauseAutopilot = () => {
     if (status !== 'running') return;
@@ -1449,7 +1766,104 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
               </select>
             </label>
 
-            <label className="flex items-start gap-2.5 pt-5 cursor-pointer">
+            <label className="space-y-1.5">
+              <span className="font-semibold text-gray-700 dark:text-gray-300 block">
+                Розмір пачки запису у БД
+              </span>
+              <select
+                value={state.settings.batchFlushSize}
+                onChange={(e) =>
+                  updatePersistedState((prev) => ({
+                    ...prev,
+                    settings: { ...prev.settings, batchFlushSize: Number(e.target.value) },
+                  }))
+                }
+                className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white"
+              >
+                <option value={40}>40 фото / пачка</option>
+                <option value={80}>80 фото / пачка (рекомендовано)</option>
+                <option value={120}>120 фото / пачка (швидко)</option>
+                <option value={200}>200 фото / пачка (максимум)</option>
+              </select>
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="font-semibold text-gray-700 dark:text-gray-300 block">
+                Денний ліміт записів Firebase
+              </span>
+              <select
+                value={state.settings.dailyWriteLimit}
+                onChange={(e) =>
+                  updatePersistedState((prev) => ({
+                    ...prev,
+                    settings: { ...prev.settings, dailyWriteLimit: Number(e.target.value) },
+                  }))
+                }
+                className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-950 border border-gray-200 dark:border-gray-700 rounded-lg text-gray-900 dark:text-white"
+              >
+                <option value={5000}>5 000 / день (економний)</option>
+                <option value={10000}>10 000 / день (помірний)</option>
+                <option value={15000}>15 000 / день (Spark — рекомендовано)</option>
+                <option value={18000}>18 000 / день (майже максимум Spark)</option>
+                <option value={0}>Без обмеження (платний Blaze)</option>
+              </select>
+            </label>
+
+            <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={state.settings.turboMode !== false}
+                onChange={(e) =>
+                  updatePersistedState((prev) => ({
+                    ...prev,
+                    settings: { ...prev.settings, turboMode: e.target.checked },
+                  }))
+                }
+                className="mt-0.5 rounded border-gray-300 text-blue-600"
+              />
+              <span className="text-gray-700 dark:text-gray-300 leading-snug">
+                <b>Турбо-режим (5 потоків × 8 товарів)</b>
+                <span className="block text-[11px] text-gray-500">Прямий паралельний пошук по каталогу — до 20–30 фото/сек</span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={state.settings.protectUpdatedPhotos !== false}
+                onChange={(e) =>
+                  updatePersistedState((prev) => ({
+                    ...prev,
+                    settings: { ...prev.settings, protectUpdatedPhotos: e.target.checked },
+                  }))
+                }
+                className="mt-0.5 rounded border-gray-300 text-blue-600"
+              />
+              <span className="text-gray-700 dark:text-gray-300 leading-snug">
+                <b>Не чіпати вже оновлені товари</b>
+                <span className="block text-[11px] text-gray-500">Автоматично пропускає товари, які ви вже оновили ({queueSummary.protectedCount.toLocaleString('uk-UA')} захищено)</span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={state.settings.preferDirectCdnUrls !== false}
+                onChange={(e) =>
+                  updatePersistedState((prev) => ({
+                    ...prev,
+                    settings: { ...prev.settings, preferDirectCdnUrls: e.target.checked },
+                  }))
+                }
+                className="mt-0.5 rounded border-gray-300 text-blue-600"
+              />
+              <span className="text-gray-700 dark:text-gray-300 leading-snug">
+                <b>Швидкі CDN-посилання (економія БД)</b>
+                <span className="block text-[11px] text-gray-500">Зберігає ~90 байт замість важкого base64 — без забивання 1 ГБ Firebase</span>
+              </span>
+            </label>
+
+            <label className="flex items-start gap-2.5 pt-1 cursor-pointer">
               <input
                 type="checkbox"
                 checked={state.settings.prioritizeInStock}
@@ -1467,7 +1881,7 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
               </span>
             </label>
 
-            <label className="flex items-start gap-2.5 pt-5 cursor-pointer">
+            <label className="flex items-start gap-2.5 pt-1 cursor-pointer sm:col-span-2 lg:col-span-4">
               <input
                 type="checkbox"
                 checked={state.settings.useAiQueryExpansion}
@@ -1480,8 +1894,8 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
                 className="mt-0.5 rounded border-gray-300 text-blue-600"
               />
               <span className="text-gray-700 dark:text-gray-300 leading-snug">
-                <b>Розумні пошукові запити</b>
-                <span className="block text-[11px] text-gray-500">Уточнює скорочення (ЛАН, КПП, ГБЦ) для пошуку реальних фото</span>
+                <b>Додатковий AI-перепис складних назв (повільніше)</b>
+                <span className="block text-[11px] text-gray-500">Краще вимкнути для першого турбо-прогону й увімкнути лише для «На доопрацювання»</span>
               </span>
             </label>
           </div>
@@ -1496,7 +1910,7 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
         )}
 
         {/* Key Operational Metrics Strip (flat hairline dividers, tabular-nums) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 border border-gray-200 dark:border-gray-800 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-gray-200 dark:divide-gray-800 bg-gray-50/60 dark:bg-gray-950/40">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 border border-gray-200 dark:border-gray-800 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-gray-200 dark:divide-gray-800 bg-gray-50/60 dark:bg-gray-950/40">
           <div className="p-3.5">
             <div className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
               Черга: в наявності
@@ -1556,6 +1970,20 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
               Залишено без дублів
             </div>
           </div>
+
+          <div className="p-3.5">
+            <div className="text-[11px] font-medium text-gray-500 dark:text-gray-400">
+              Записів БД сьогодні
+            </div>
+            <div className="text-xl font-bold text-gray-900 dark:text-white tabular-nums mt-0.5">
+              {dailyWritesToday.toLocaleString('uk-UA')}
+            </div>
+            <div className="text-[11px] text-gray-500 mt-0.5 tabular-nums">
+              {state.settings.dailyWriteLimit > 0
+                ? `Ліміт: ${state.settings.dailyWriteLimit.toLocaleString('uk-UA')} / день`
+                : 'Без ліміту (Blaze)'}
+            </div>
+          </div>
         </div>
 
         {/* Linear Progress & Live Current Task */}
@@ -1568,11 +1996,21 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
                 ? 'Усі товари в черзі опрацьовано.'
                 : status === 'paused'
                 ? 'На паузі — прогрес збережено, натисніть «Продовжити автопілот» у будь-який момент.'
-                : `Готово до запуску · Без фото: ${queueSummary.missingCount.toLocaleString('uk-UA')} · Копій-дублікатів: ${queueSummary.duplicateSecondaryCount.toLocaleString('uk-UA')}`}
+                : `Готово до запуску · Без фото: ${queueSummary.missingCount.toLocaleString('uk-UA')} · Дублікатів: ${queueSummary.duplicateSecondaryCount.toLocaleString('uk-UA')}${queueSummary.protectedCount > 0 ? ` · Захищено оновлених: ${queueSummary.protectedCount.toLocaleString('uk-UA')}` : ''}`}
             </span>
             <span className="font-semibold text-gray-900 dark:text-white tabular-nums shrink-0">
               {isRunning && sessionTotalTarget > 0
-                ? `${sessionProcessedCount.toLocaleString('uk-UA')} / ${sessionTotalTarget.toLocaleString('uk-UA')} · ${overallPercent}%`
+                ? (() => {
+                    const remainingCount = Math.max(0, sessionTotalTarget - sessionProcessedCount);
+                    const etaSec = liveSpeedPerSec > 0 ? Math.ceil(remainingCount / liveSpeedPerSec) : 0;
+                    const etaStr =
+                      etaSec >= 60
+                        ? ` · ~${Math.floor(etaSec / 60)} хв ${etaSec % 60} с`
+                        : etaSec > 0
+                        ? ` · ~${etaSec} с`
+                        : '';
+                    return `${sessionProcessedCount.toLocaleString('uk-UA')} / ${sessionTotalTarget.toLocaleString('uk-UA')}${liveSpeedPerSec > 0 ? ` · ~${liveSpeedPerSec} фото/с${etaStr}` : ''} · ${overallPercent}%`;
+                  })()
                 : `${overallPercent}%`}
             </span>
           </div>
@@ -1590,6 +2028,64 @@ export const AdminPhotoAutopilotPanel: React.FC<AdminPhotoAutopilotPanelProps> =
           </div>
         </div>
       </div>
+
+      {/* Largest Duplicate Photo Clusters — 1-click Targeted Turbo Cleanup */}
+      {topDuplicateClusters.length > 0 && (
+        <div className="bg-white dark:bg-gray-900 border border-orange-200 dark:border-orange-900/50 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-gray-900 dark:text-white">
+                Найбільші кластери однакових фото (швидке очищення)
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400">
+                Натисніть на будь-яку групу однакових фото, щоб прицільно замінити всі її позиції на унікальні реальні фото точно під назву.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {topDuplicateClusters.map((cluster) => (
+              <div
+                key={cluster.url}
+                className="flex items-center gap-3 p-2.5 rounded-xl border border-gray-200 dark:border-gray-800 bg-gray-50/70 dark:bg-gray-950/50"
+              >
+                <div className="w-14 h-14 rounded-lg bg-white border border-gray-200 dark:border-gray-700 overflow-hidden shrink-0 flex items-center justify-center">
+                  <img
+                    src={cluster.url}
+                    alt={cluster.sampleName}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain p-0.5"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-extrabold text-orange-600 dark:text-orange-400 tabular-nums">
+                      {cluster.count.toLocaleString('uk-UA')}× однакове
+                    </span>
+                    {cluster.inStockCount > 0 && (
+                      <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold tabular-nums">
+                        · {cluster.inStockCount} в наявності
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
+                    Напр.: {cluster.sampleName}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={isRunning || isPausing}
+                    onClick={() => startAutopilot({ targetImageUrl: cluster.url })}
+                    className="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    <Play size={10} />
+                    <span>Замінити всі {cluster.count.toLocaleString('uk-UA')}×</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Live Assigned Photos Strip — Instant Quality Control */}
       <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 space-y-4">

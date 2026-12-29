@@ -54,9 +54,14 @@ export const CustomerChatWidget: React.FC = () => {
 
   // Initialize or restore session
   useEffect(() => {
-    let storedChatId = localStorage.getItem('support_chat_id');
-    let storedName = localStorage.getItem('support_chat_name') || '';
-    let storedPhone = localStorage.getItem('support_chat_phone') || '';
+    let storedChatId: string | null = null;
+    let storedName = '';
+    let storedPhone = '';
+    try {
+      storedChatId = window.localStorage.getItem('support_chat_id');
+      storedName = window.localStorage.getItem('support_chat_name') || '';
+      storedPhone = window.localStorage.getItem('support_chat_phone') || '';
+    } catch {}
 
     if (!storedChatId) {
       const randId =
@@ -64,7 +69,9 @@ export const CustomerChatWidget: React.FC = () => {
           ? crypto.randomUUID().replace(/-/g, '').slice(0, 16)
           : Math.random().toString(36).substring(2, 12) + Date.now().toString(36);
       storedChatId = 'chat_' + randId;
-      localStorage.setItem('support_chat_id', storedChatId);
+      try {
+        window.localStorage.setItem('support_chat_id', storedChatId);
+      } catch {}
     }
 
     setChatId(storedChatId);

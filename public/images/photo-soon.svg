@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="640" viewBox="0 0 640 640" fill="none">
+  <rect width="640" height="640" fill="#F8FAFC"/>
+  <rect x="28" y="28" width="584" height="584" rx="28" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="2"/>
+  <g transform="translate(248, 206)" stroke="#94A3B8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="8" y="28" width="128" height="92" rx="16" fill="#F1F5F9"/>
+    <path d="M46 28L56 14H88L98 28" fill="#F1F5F9"/>
+    <circle cx="72" cy="74" r="24" fill="#FFFFFF"/>
+    <circle cx="72" cy="74" r="10" fill="#E2E8F0" stroke="none"/>
+    <circle cx="114" cy="48" r="4" fill="#94A3B8" stroke="none"/>
+  </g>
+  <text x="320" y="388" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="36" font-weight="700" fill="#334155" letter-spacing="-0.02em">Фото скоро</text>
+  <text x="320" y="424" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="500" fill="#94A3B8">Оновлюємо знімок товару</text>
+  <text x="320" y="564" text-anchor="middle" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="13" font-weight="600" fill="#CBD5E1" letter-spacing="0.18em">AUTOPLUMB</text>
+</svg>

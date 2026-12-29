@@ -4,6 +4,8 @@ Disallow: /admin
 Disallow: /checkout
 Disallow: /profile
 Disallow: /auth
+Disallow: /wishlist
+Disallow: /compare
 Disallow: /api/
 
 Sitemap: https://autoplamb.netlify.app/sitemap.xml

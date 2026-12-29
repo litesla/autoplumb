@@ -6,6 +6,7 @@ import { AdminChatTab } from '../components/AdminChatTab';
 import { AdminAiPhotoStudio } from '../components/AdminAiPhotoStudio';
 import { AdminPhotoMaintenanceModal } from '../components/AdminPhotoMaintenanceModal';
 import { QuickPhotoModal } from '../components/QuickPhotoModal';
+import { PhotoProblemFlagButton } from '../components/PhotoProblemFlagButton';
 import { AdminFirebaseMigrationPanel } from '../components/AdminFirebaseMigrationPanel';
 import { BrandLogo } from '../components/BrandLogo';
 import { isAdminEmail, formatAdminEmailsLabel } from '../config/adminConfig';
@@ -21,6 +22,11 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { getColumnMapping, ColumnMapping, detectTypeColumnFromSamples } from '../services/geminiService';
 import { getSanitizedProductImage, getCuratedFallback, pickLeastUsedCuratedFallback, isWatermarkedOrBadPhoto } from '../services/productImageService';
 import { auditProductPhoto } from '../services/aiPhotoAudit';
+import {
+  PHOTO_PROBLEM_OPTIONS,
+  PhotoProblemReason,
+  getProductPhotoProblemFlag,
+} from '../services/photoProblemFlagService';
 import { extractDocumentPhotoArray } from '../services/photoMaintenanceService';
 import {
   uploadProcessedProductImage,
@@ -641,7 +647,20 @@ export const AdminPage: React.FC = () => {
   const [products, setProducts] = useState<Product[]>([]);
   const [totalProductsCount, setTotalProductsCount] = useState(0);
   const [productSearch, setProductSearch] = useState('');
+  const [photoProblemFilter, setPhotoProblemFilter] = useState<'all' | 'any_flagged' | PhotoProblemReason>('all');
   const [debouncedProductSearch, setDebouncedProductSearch] = useState('');
+
+  const handleProductPhotoFlagSaved = (productId: string, nextSpecs: string) => {
+    setProducts((prev) =>
+      prev.map((item) => (String(item.id) === productId ? { ...item, specs: nextSpecs } : item))
+    );
+    setEditingProduct((prev) =>
+      prev && String(prev.id) === productId ? { ...prev, specs: nextSpecs } : prev
+    );
+    setQuickPhotoProduct((prev) =>
+      prev && String(prev.id) === productId ? { ...prev, specs: nextSpecs } : prev
+    );
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -4382,9 +4401,16 @@ export const AdminPage: React.FC = () => {
 
                   {/* Right Column: Media Preview */}
                   <div className="lg:col-span-5 space-y-4 sm:space-y-6">
-                    <div className="flex items-center space-x-2 text-emerald-600">
-                      <div className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-                      <span className="text-[10px] sm:text-xs font-black uppercase tracking-widest">Зображення товару</span>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2 text-emerald-600">
+                        <div className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
+                        <span className="text-[10px] sm:text-xs font-black uppercase tracking-widest">Зображення товару</span>
+                      </div>
+                      <PhotoProblemFlagButton
+                        product={editingProduct}
+                        onFlagSaved={handleProductPhotoFlagSaved}
+                        onError={(msg) => setProductSaveError(msg)}
+                      />
                     </div>
 
                     <div className="bg-gray-50 dark:bg-gray-800 rounded-3xl p-4 sm:p-6 border border-gray-100 dark:border-gray-700 space-y-4 sm:space-y-6">
@@ -4860,6 +4886,67 @@ export const AdminPage: React.FC = () => {
                   <RotateCw className={isRefreshing ? 'animate-spin' : ''} size={16} />
                 </button>
               </div>
+
+              {/* Manual Photo Problem Filter Strip */}
+              {(() => {
+                const counts: Record<PhotoProblemReason, number> = {
+                  watermark: 0,
+                  mismatch: 0,
+                  broken: 0,
+                  needs_check: 0,
+                };
+                let totalFlagged = 0;
+                products.forEach((p) => {
+                  const flag = getProductPhotoProblemFlag(p.specs);
+                  if (flag) {
+                    counts[flag.reason]++;
+                    totalFlagged++;
+                  }
+                });
+                if (totalFlagged === 0 && photoProblemFilter === 'all') return null;
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setPhotoProblemFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        photoProblemFilter === 'all'
+                          ? 'bg-gray-900 text-white border-gray-900'
+                          : 'bg-white text-gray-600 border-gray-200 hover:border-gray-300'
+                      }`}
+                    >
+                      Усі ({products.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPhotoProblemFilter('any_flagged')}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                        photoProblemFilter === 'any_flagged'
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-rose-50 text-rose-700 border-rose-200 hover:border-rose-300'
+                      }`}
+                    >
+                      Позначені проблеми ({totalFlagged})
+                    </button>
+                    {PHOTO_PROBLEM_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.reason}
+                        type="button"
+                        onClick={() => setPhotoProblemFilter(opt.reason)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                          photoProblemFilter === opt.reason
+                            ? 'bg-gray-900 text-white border-gray-900'
+                            : 'bg-white text-gray-700 border-gray-200 hover:border-gray-300'
+                        }`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${opt.dotClass}`} />
+                        <span>{opt.label}</span>
+                        <span className="opacity-70">({counts[opt.reason]})</span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {/* AI Photo Studio Banner */}
               <div className="bg-gradient-to-r from-purple-900 via-indigo-900 to-blue-900 text-white p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 shadow-md">
@@ -5604,6 +5691,11 @@ export const AdminPage: React.FC = () => {
               <div className="block md:hidden divide-y divide-gray-100">
                 {products
                   .filter(p => {
+                    if (photoProblemFilter !== 'all') {
+                      const flag = getProductPhotoProblemFlag(p.specs);
+                      if (photoProblemFilter === 'any_flagged' && !flag) return false;
+                      if (photoProblemFilter !== 'any_flagged' && flag?.reason !== photoProblemFilter) return false;
+                    }
                     const q = productSearch.toLowerCase();
                     if (!q) return true;
                     const internalLoc = productInternals[String(p.id)]?.warehouse_location || '';
@@ -5638,26 +5730,34 @@ export const AdminPage: React.FC = () => {
                           <CheckSquare size={14} className="stroke-[3]" />
                         </button>
                         
-                        {/* Interactive Photo with Quick Change Camera Badge */}
-                        <div 
-                          onClick={() => setQuickPhotoProduct(p)}
-                          className="relative w-14 h-14 bg-gray-50 rounded-xl overflow-hidden shrink-0 border border-gray-200/80 shadow-xs cursor-pointer group active:scale-95 transition-all"
-                          title="Швидка зміна фото"
-                        >
-                          <img 
-                            src={getSanitizedProductImage(p)} 
-                            className="w-full h-full object-cover" 
-                            referrerPolicy="no-referrer"
-                            onError={(e) => {
-                              (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id);
-                            }}
-                          />
-                          <div className="absolute inset-0 bg-black/25 opacity-0 active:opacity-100 group-hover:opacity-100 flex items-center justify-center transition-opacity">
-                            <Camera size={14} className="text-white drop-shadow" />
+                        {/* Interactive Photo with Quick Change Camera Badge + Flag Problem Button */}
+                        <div className="flex flex-col items-start gap-1.5 shrink-0">
+                          <div 
+                            onClick={() => setQuickPhotoProduct(p)}
+                            className="relative w-14 h-14 bg-gray-50 rounded-xl overflow-hidden shrink-0 border border-gray-200/80 shadow-xs cursor-pointer group active:scale-95 transition-all"
+                            title="Швидка зміна фото"
+                          >
+                            <img 
+                              src={getSanitizedProductImage(p)} 
+                              className="w-full h-full object-cover" 
+                              referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                (e.target as HTMLImageElement).src = getCuratedFallback(p.name, p.type, p.category, p.id);
+                              }}
+                            />
+                            <div className="absolute inset-0 bg-black/25 opacity-0 active:opacity-100 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                              <Camera size={14} className="text-white drop-shadow" />
+                            </div>
+                            <span className="absolute bottom-0 right-0 p-1 bg-blue-600 text-white rounded-tl-md shadow-xs">
+                              <Camera size={10} strokeWidth={2.5} />
+                            </span>
                           </div>
-                          <span className="absolute bottom-0 right-0 p-1 bg-blue-600 text-white rounded-tl-md shadow-xs">
-                            <Camera size={10} strokeWidth={2.5} />
-                          </span>
+                          <PhotoProblemFlagButton
+                            product={p}
+                            onFlagSaved={handleProductPhotoFlagSaved}
+                            onError={(msg) => setCatalogBanner({ type: 'error', message: msg })}
+                            compact
+                          />
                         </div>
                         
                         <div className="flex-1 min-w-0">
@@ -5770,6 +5870,11 @@ export const AdminPage: React.FC = () => {
                   <tbody className="divide-y divide-gray-100">
                     {products
                       .filter(p => {
+                        if (photoProblemFilter !== 'all') {
+                          const flag = getProductPhotoProblemFlag(p.specs);
+                          if (photoProblemFilter === 'any_flagged' && !flag) return false;
+                          if (photoProblemFilter !== 'any_flagged' && flag?.reason !== photoProblemFilter) return false;
+                        }
                         const q = productSearch.toLowerCase();
                         if (!q) return true;
                         const internalLoc = productInternals[String(p.id)]?.warehouse_location || '';
@@ -5799,10 +5904,10 @@ export const AdminPage: React.FC = () => {
                           </button>
                         </td>
                         <td className="px-6 py-4">
-                          <div className="flex items-center space-x-3">
+                          <div className="flex items-start space-x-3">
                             <div 
                               onClick={() => setQuickPhotoProduct(p)} 
-                              className="relative w-10 h-10 bg-gray-100 rounded-lg overflow-hidden border border-gray-100 shadow-sm shrink-0 cursor-pointer group"
+                              className="relative w-12 h-12 bg-gray-100 rounded-lg overflow-hidden border border-gray-100 shadow-sm shrink-0 cursor-pointer group"
                               title="Швидка зміна фото"
                             >
                               <img 
@@ -5817,14 +5922,22 @@ export const AdminPage: React.FC = () => {
                                 <Camera size={14} className="text-white drop-shadow" />
                               </div>
                             </div>
-                            <a 
-                              href={`/product/${p.id}`} 
-                              target="_blank" 
-                              rel="noopener noreferrer"
-                              className="font-bold text-gray-900 hover:text-blue-600 transition-colors"
-                            >
-                              {p.name}
-                            </a>
+                            <div className="min-w-0 space-y-1">
+                              <a 
+                                href={`/product/${p.id}`} 
+                                target="_blank" 
+                                rel="noopener noreferrer"
+                                className="font-bold text-gray-900 hover:text-blue-600 transition-colors block leading-snug"
+                              >
+                                {p.name}
+                              </a>
+                              <PhotoProblemFlagButton
+                                product={p}
+                                onFlagSaved={handleProductPhotoFlagSaved}
+                                onError={(msg) => setCatalogBanner({ type: 'error', message: msg })}
+                                compact
+                              />
+                            </div>
                           </div>
                         </td>
                         <td className="px-6 py-4">

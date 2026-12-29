@@ -61,7 +61,9 @@ const AppContent = () => {
       location.pathname.startsWith('/admin') ||
       location.pathname.startsWith('/checkout') ||
       location.pathname.startsWith('/profile') ||
-      location.pathname.startsWith('/auth')
+      location.pathname.startsWith('/auth') ||
+      location.pathname.startsWith('/wishlist') ||
+      location.pathname.startsWith('/compare')
     ) {
       updatePageMeta({
         title: location.pathname.startsWith('/admin')
@@ -70,7 +72,11 @@ const AppContent = () => {
             ? 'Оформлення замовлення — Autoplamb'
             : location.pathname.startsWith('/profile')
               ? 'Особистий кабінет — Autoplamb'
-              : 'Вхід та реєстрація — Autoplamb',
+              : location.pathname.startsWith('/wishlist')
+                ? 'Вибрані товари — Autoplamb'
+                : location.pathname.startsWith('/compare')
+                  ? 'Порівняння товарів — Autoplamb'
+                  : 'Вхід та реєстрація — Autoplamb',
         noindex: true,
       });
     }
@@ -130,12 +136,17 @@ const AppContent = () => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  let skipMaintenance = false;
+  try {
+    skipMaintenance = Boolean(window.sessionStorage.getItem('skip_maintenance'));
+  } catch {}
+
   if (isMaintenance && !isAdmin && 
       !window.location.pathname.startsWith('/admin') && 
       !window.location.pathname.startsWith('/auth') && 
       !window.location.pathname.startsWith('/checkout') && 
       !window.location.pathname.startsWith('/order-tracking') &&
-      !sessionStorage.getItem('skip_maintenance')) {
+      !skipMaintenance) {
     return (
       <div className="min-h-screen bg-white dark:bg-black flex items-center justify-center p-6 text-center">
         <div className="max-w-md space-y-8">
@@ -155,7 +166,9 @@ const AppContent = () => {
             </p>
             <button 
               onClick={() => {
-                sessionStorage.setItem('skip_maintenance', 'true');
+                try {
+                  window.sessionStorage.setItem('skip_maintenance', 'true');
+                } catch {}
                 window.location.reload();
               }}
               className="w-full bg-blue-600 text-white py-4 rounded-2xl font-black shadow-lg shadow-blue-600/20 hover:bg-blue-700 transition-all"
@@ -216,6 +229,8 @@ const AppContent = () => {
         
         <Routes>
           <Route path="/" element={<HomePage />} />
+          <Route path="/catalog/:mode" element={<HomePage />} />
+          <Route path="/catalog/:mode/:category" element={<HomePage />} />
           <Route path="/admin" element={<AdminPage />} />
           <Route path="/checkout" element={<CheckoutPage />} />
           <Route path="/order-tracking/:id" element={<OrderTrackingPage />} />
@@ -295,19 +310,19 @@ const AppContent = () => {
                   <h4 className="text-xs font-bold text-white uppercase tracking-wider">Каталог</h4>
                   <ul className="space-y-2 text-xs text-zinc-400">
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Трактори МТЗ / ЮМЗ</Link>
+                      <Link to="/catalog/auto/%D0%A2%D1%80%D0%B0%D0%BA%D1%82%D0%BE%D1%80%D0%B8%20%D0%9C%D0%A2%D0%97" className="hover:text-white transition-colors">Трактори МТЗ / ЮМЗ</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Акумулятори та електрика</Link>
+                      <Link to="/catalog/auto/%D0%90%D0%BA%D1%83%D0%BC%D1%83%D0%BB%D1%8F%D1%82%D0%BE%D1%80%D0%B8" className="hover:text-white transition-colors">Акумулятори та електрика</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Оливи та фільтри</Link>
+                      <Link to="/catalog/auto/%D0%A4%D1%96%D0%BB%D1%8C%D1%82%D1%80%D0%B8" className="hover:text-white transition-colors">Оливи та фільтри</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Змішувачі та крани</Link>
+                      <Link to="/catalog/plumbing/%D0%97%D0%BC%D1%96%D1%88%D1%83%D0%B2%D0%B0%D1%87%D1%96" className="hover:text-white transition-colors">Змішувачі та крани</Link>
                     </li>
                     <li>
-                      <Link to="/" className="hover:text-white transition-colors">Опалення та радіатори</Link>
+                      <Link to="/catalog/plumbing/%D0%9E%D0%BF%D0%B0%D0%BB%D0%B5%D0%BD%D0%BD%D1%8F" className="hover:text-white transition-colors">Опалення та радіатори</Link>
                     </li>
                   </ul>
                 </div>

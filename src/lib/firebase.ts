@@ -156,13 +156,35 @@ if (typeof window !== 'undefined') {
   testConnection();
 }
 
-export async function getAdminAuthHeaders(): Promise<Record<string, string>> {
+function isJwtExpiringSoon(token: string, bufferSec = 300): boolean {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return false;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = JSON.parse(atob(base64));
+    const exp = Number(json?.exp || 0);
+    if (!exp) return false;
+    return exp - Math.floor(Date.now() / 1000) < bufferSec;
+  } catch {
+    return false;
+  }
+}
+
+export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) return {};
   try {
-    const token = await user.getIdToken();
+    let token = await user.getIdToken(forceRefresh);
+    if (token && !forceRefresh && isJwtExpiringSoon(token, 300)) {
+      token = await user.getIdToken(true);
+    }
     return token ? { Authorization: `Bearer ${token}` } : {};
   } catch {
-    return {};
+    try {
+      const fresh = await user.getIdToken(true);
+      return fresh ? { Authorization: `Bearer ${fresh}` } : {};
+    } catch {
+      return {};
+    }
   }
 }

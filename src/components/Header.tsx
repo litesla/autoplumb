@@ -29,8 +29,8 @@ import { useWishlist } from '../context/WishlistContext';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { motion, AnimatePresence } from 'motion/react';
 import { useAuth } from '../context/AuthContext';
-import { Product, getExpandedSearchTerms, getSearchKeywords } from '../lib/utils';
-import { supabase } from '../lib/supabaseClient';
+import { Product } from '../lib/utils';
+import { searchCatalogProducts } from '../lib/supabaseClient';
 import { getSanitizedProductImage, getCuratedFallback } from '../services/productImageService';
 import { BrandLogo } from './BrandLogo';
 
@@ -76,12 +76,19 @@ export const Header = forwardRef<
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false);
   const [searchSuggestions, setSearchSuggestions] = useState<Product[]>([]);
+  const [searchTotalCount, setSearchTotalCount] = useState(0);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [categorySearch, setCategorySearch] = useState('');
   const [isDark, setIsDark] = useState(() => {
-    const saved = localStorage.getItem('theme');
-    if (saved) return saved === 'dark';
-    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    try {
+      const saved = window.localStorage.getItem('theme');
+      if (saved) return saved === 'dark';
+    } catch {}
+    try {
+      return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+    } catch {
+      return false;
+    }
   });
   const headerRef = useRef<HTMLDivElement>(null);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState(-1);
@@ -173,7 +180,9 @@ export const Header = forwardRef<
   const toggleTheme = () => {
     const newDark = !isDark;
     setIsDark(newDark);
-    localStorage.setItem('theme', newDark ? 'dark' : 'light');
+    try {
+      window.localStorage.setItem('theme', newDark ? 'dark' : 'light');
+    } catch {}
   };
 
   useEffect(() => {
@@ -185,48 +194,38 @@ export const Header = forwardRef<
   }, [isDark]);
 
   useEffect(() => {
+    let cancelled = false;
     const fetchSuggestions = async () => {
-      if (searchQuery.length > 1) {
-        let query = supabase.from('products').select('*').eq('type', mode);
+      const trimmed = searchQuery.trim();
+      if (trimmed.length > 1) {
+        const { data, totalCount, error } = await searchCatalogProducts(trimmed, {
+          preferredMode: mode,
+          limit: 8,
+        });
+        if (cancelled || error) return;
 
-        const words = getSearchKeywords(searchQuery);
-        if (words.length > 0) {
-          words.forEach(word => {
-            const expanded = getExpandedSearchTerms(word);
-            if (expanded.length > 0) {
-              const orConditions = expanded
-                .map(term => `name.ilike.%${term}%,brand.ilike.%${term}%,description.ilike.%${term}%,article.ilike.%${term}%`)
-                .join(',');
-              query = query.or(orConditions);
-            }
-          });
-        } else {
-          const expanded = getExpandedSearchTerms(searchQuery);
-          if (expanded.length > 0) {
-            const orConditions = expanded
-              .map(term => `name.ilike.%${term}%,brand.ilike.%${term}%,description.ilike.%${term}%,article.ilike.%${term}%`)
-              .join(',');
-            query = query.or(orConditions);
-          }
-        }
+        const mapped = data.map((item) => ({
+          ...item,
+          image: item.image_url || item.image,
+          type: item.type || 'auto',
+        })) as Product[];
 
-        const { data, error } = await query.limit(8);
-        if (error) return;
-
-        if (data) {
-          const mapped = data.map(item => ({ ...item, image: item.image_url || item.image })) as Product[];
-          setSearchSuggestions(mapped);
-          setShowSuggestions(true);
-          setActiveSuggestionIndex(-1);
-        }
+        setSearchSuggestions(mapped);
+        setSearchTotalCount(totalCount);
+        setShowSuggestions(true);
+        setActiveSuggestionIndex(-1);
       } else {
         setSearchSuggestions([]);
+        setSearchTotalCount(0);
         setShowSuggestions(false);
       }
     };
 
-    const timer = setTimeout(fetchSuggestions, 260);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(fetchSuggestions, 160);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [searchQuery, mode]);
 
   useEffect(() => {
@@ -550,8 +549,15 @@ export const Header = forwardRef<
                               <div className="text-sm font-medium text-slate-900 dark:text-white truncate">
                                 {product.name}
                               </div>
-                              <div className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5 tabular-nums">
-                                {product.price.toLocaleString('uk-UA')} ₴
+                              <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                                <span className="font-semibold text-slate-800 dark:text-zinc-200 tabular-nums shrink-0">
+                                  {product.price.toLocaleString('uk-UA')} ₴
+                                </span>
+                                {product.category && (
+                                  <span className="truncate text-[11px] text-slate-400 dark:text-zinc-500">
+                                    · {product.category}
+                                  </span>
+                                )}
                               </div>
                             </div>
                             <ArrowRight size={14} className="text-slate-400 shrink-0" />
@@ -561,6 +567,21 @@ export const Header = forwardRef<
                         <div className="p-6 text-center text-sm text-slate-500">Нічого не знайдено</div>
                       )}
                     </div>
+                    {searchTotalCount > searchSuggestions.length && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowSuggestions(false);
+                          navigate('/');
+                          setTimeout(() => {
+                            document.getElementById('products')?.scrollIntoView({ behavior: 'smooth' });
+                          }, 60);
+                        }}
+                        className="w-full py-2.5 px-4 border-t border-slate-100 dark:border-zinc-800 text-xs font-semibold text-blue-600 dark:text-blue-400 hover:bg-slate-50 dark:hover:bg-[#262b36] transition-colors cursor-pointer"
+                      >
+                        Показати всі результати ({searchTotalCount.toLocaleString('uk-UA')})
+                      </button>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -1045,14 +1066,36 @@ export const Header = forwardRef<
                           </div>
                           <div className="flex-1 min-w-0">
                             <div className="text-sm font-medium text-slate-900 dark:text-white truncate">{product.name}</div>
-                            <div className="text-xs text-slate-500 dark:text-zinc-400 tabular-nums mt-0.5">
-                              {product.price.toLocaleString('uk-UA')} ₴
+                            <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                              <span className="font-semibold text-slate-800 dark:text-zinc-200 tabular-nums shrink-0">
+                                {product.price.toLocaleString('uk-UA')} ₴
+                              </span>
+                              {product.category && (
+                                <span className="truncate text-[11px] text-slate-400 dark:text-zinc-500">
+                                  · {product.category}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </Link>
                       ))
                     ) : (
                       <div className="py-8 text-center text-sm text-slate-500">Нічого не знайдено</div>
+                    )}
+                    {searchTotalCount > searchSuggestions.length && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsMobileSearchOpen(false);
+                          navigate('/');
+                          setTimeout(() => {
+                            document.getElementById('products')?.scrollIntoView({ behavior: 'smooth' });
+                          }, 60);
+                        }}
+                        className="w-full mt-2 py-2.5 px-4 bg-slate-100 dark:bg-[#222631] rounded-xl text-xs font-semibold text-blue-600 dark:text-blue-400"
+                      >
+                        Показати всі результати ({searchTotalCount.toLocaleString('uk-UA')})
+                      </button>
                     )}
                   </div>
                 )}

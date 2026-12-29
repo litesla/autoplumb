@@ -16,14 +16,19 @@ export const CompareProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [compareList, setCompareList] = useState<Product[]>([]);
 
   useEffect(() => {
-    const savedCompare = localStorage.getItem('compareList');
-    if (savedCompare) {
-      setCompareList(JSON.parse(savedCompare));
-    }
+    try {
+      const savedCompare = window.localStorage.getItem('compareList');
+      if (savedCompare) {
+        const parsed = JSON.parse(savedCompare);
+        if (Array.isArray(parsed)) setCompareList(parsed);
+      }
+    } catch {}
   }, []);
 
   useEffect(() => {
-    localStorage.setItem('compareList', JSON.stringify(compareList));
+    try {
+      window.localStorage.setItem('compareList', JSON.stringify(compareList));
+    } catch {}
   }, [compareList]);
 
   const addToCompare = (product: Product) => {

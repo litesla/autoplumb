@@ -3,7 +3,6 @@ import {
   collection,
   doc,
   getDoc,
-  getDocFromServer,
   getDocs,
   addDoc,
   setDoc,
@@ -21,6 +20,7 @@ import {
 import { db, auth, firebaseConfig } from './firebase';
 import { formatAdminEmailsLabel } from '../config/adminConfig';
 import { fallbackBlogPosts } from '../data/fallbackPosts';
+import { filterAndRankProducts, type SearchProductsOptions } from './searchEngine';
 
 const STORAGE_PREFIX = 'autoplumb_db_';
 const IDB_NAME = 'autoplumb_firestore_cache';
@@ -30,14 +30,6 @@ const CATALOG_CACHE_KEY = `products_v1_${firebaseConfig.projectId}`;
 const CATALOG_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const COUNT_STORAGE_KEY = `products_count_v1_${firebaseConfig.projectId}`;
 const COUNT_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
-const PUBLIC_CACHE_KEY = `public_catalog_v1_${firebaseConfig.projectId}`;
-const PUBLIC_REFRESH_MS = 15 * 60 * 1000;
-const PRODUCT_DETAIL_TTL_MS = 5 * 60 * 1000;
-let publicCatalog: any[] | null = null;
-let publicCatalogCheckedAt = 0;
-let publicCatalogRequest: Promise<any[] | null> | null = null;
-const liveProductCache = new Map<string, { item: any; checkedAt: number }>();
-const liveProductRequests = new Map<string, Promise<any>>();
 
 const memoryCache = new Map<string, any>();
 
@@ -50,6 +42,16 @@ let cachedCountTimestamp = 0;
 let inFlightCountPromise: Promise<number> | null = null;
 
 // ==================== Helpers ====================
+
+function safeDecode(val: string | null | undefined): string {
+  const s = String(val ?? '');
+  if (!s || !s.includes('%')) return s;
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
 
 function toIsoString(val: any): string {
   if (!val) return new Date().toISOString();
@@ -208,14 +210,14 @@ function openCacheDb(): Promise<IDBDatabase | null> {
   });
 }
 
-async function readIdbCatalog(key = CATALOG_CACHE_KEY): Promise<{ items: any[]; totalCount: number; updatedAt: number } | null> {
+async function readIdbCatalog(): Promise<{ items: any[]; totalCount: number; updatedAt: number } | null> {
   const database = await openCacheDb();
   if (!database) return null;
   return new Promise((resolve) => {
     try {
       const tx = database.transaction(IDB_STORE, 'readonly');
       const store = tx.objectStore(IDB_STORE);
-      const req = store.get(key);
+      const req = store.get(CATALOG_CACHE_KEY);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => resolve(null);
     } catch {
@@ -224,14 +226,14 @@ async function readIdbCatalog(key = CATALOG_CACHE_KEY): Promise<{ items: any[]; 
   });
 }
 
-async function writeIdbCatalog(items: any[], key = CATALOG_CACHE_KEY): Promise<void> {
+async function writeIdbCatalog(items: any[]): Promise<void> {
   const database = await openCacheDb();
   if (!database) return;
   return new Promise((resolve) => {
     try {
       const tx = database.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
-      store.put({ items, totalCount: items.length, updatedAt: Date.now() }, key);
+      store.put({ items, totalCount: items.length, updatedAt: Date.now() }, CATALOG_CACHE_KEY);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     } catch {
@@ -241,7 +243,6 @@ async function writeIdbCatalog(items: any[], key = CATALOG_CACHE_KEY): Promise<v
 }
 
 export async function invalidateProductsCache(): Promise<void> {
-  liveProductCache.clear();
   memoryProducts = null;
   memoryProductsTimestamp = 0;
   cachedCountValue = null;
@@ -367,71 +368,6 @@ function emitDbChange(table: string, data: any[]) {
   }
 }
 
-// ==================== Shared public catalog ====================
-
-// The daily generator publishes only public listing fields to Netlify. No Firestore
-// collection reads are needed for public listing/filter/sort/search/pagination.
-function useSharedPublicCatalog(): boolean {
-  return typeof window !== 'undefined' &&
-    window.location.hostname === 'autoplamb.netlify.app' &&
-    firebaseConfig.projectId === 'autooo-26b7e' &&
-    !/^\/admin(?:\/|$)/.test(window.location.pathname) &&
-    !hasCustomSupabaseConfig();
-}
-
-async function getPublicCatalog(): Promise<any[] | null> {
-  if (publicCatalogCheckedAt && Date.now() - publicCatalogCheckedAt < PUBLIC_REFRESH_MS) return publicCatalog;
-  if (publicCatalogRequest) return publicCatalogRequest;
-  publicCatalogRequest = (async () => {
-    try {
-      const response = await fetch('/catalog-snapshot.json', { signal: AbortSignal.timeout(20000) });
-      if (!response.ok || !response.headers.get('content-type')?.includes('json')) throw new Error('Catalog snapshot unavailable');
-      const payload = await response.json();
-      if (payload?.version !== 1 || !Array.isArray(payload.items) || !payload.items.length ||
-          payload.items.some((item: any) => !item || typeof item.id !== 'string' || !item.id)) {
-        throw new Error('Invalid catalog snapshot');
-      }
-      publicCatalog = payload.items.map((item: any) => normalizeDoc('products', item.id, item));
-      await writeIdbCatalog(publicCatalog, PUBLIC_CACHE_KEY);
-    } catch {
-      // A failed refresh must not erase real saved products or force every visitor
-      // to read the entire database. Old cache may be shown; checkout checks live prices.
-      const cached = await readIdbCatalog(PUBLIC_CACHE_KEY) || await readIdbCatalog();
-      if (!publicCatalog && cached?.items?.length) publicCatalog = cached.items;
-    } finally {
-      publicCatalogCheckedAt = Date.now();
-      publicCatalogRequest = null;
-    }
-    return publicCatalog;
-  })();
-  return publicCatalogRequest;
-}
-
-/** Read one actual product from Firestore; shared listing snapshots never validate purchases. */
-export async function fetchLiveProduct(productId: string | number, force = false): Promise<any | null> {
-  const id = String(productId);
-  const cached = liveProductCache.get(id);
-  if (!force && cached && Date.now() - cached.checkedAt < PRODUCT_DETAIL_TTL_MS) return cached.item;
-  const pending = liveProductRequests.get(id);
-  if (pending) return pending;
-  const request = (async () => {
-    try {
-      const snap = await getDocFromServer(doc(db, 'products', id));
-      const item = snap.exists() ? normalizeDoc('products', snap.id, snap.data()) : null;
-      if (liveProductCache.size >= 256) liveProductCache.delete(liveProductCache.keys().next().value!);
-      liveProductCache.set(id, { item, checkedAt: Date.now() });
-      return item;
-    } catch (err) {
-      notifyQuotaIfNeeded(err);
-      throw err;
-    } finally {
-      liveProductRequests.delete(id);
-    }
-  })();
-  liveProductRequests.set(id, request);
-  return request;
-}
-
 // ==================== Firestore Loaders ====================
 
 async function getServerProductsCount(): Promise<number> {
@@ -524,11 +460,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
     // Fast path: single doc lookup by id
     const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
     if (idFilter && filters.length === 1) {
-      const targetId = decodeURIComponent(idFilter.rawVal);
-      if (useSharedPublicCatalog()) {
-        const item = await fetchLiveProduct(targetId);
-        return item ? [item] : [];
-      }
+      const targetId = safeDecode(idFilter.rawVal);
       if (memoryProducts) {
         const found = memoryProducts.find((p) => String(p.id) === targetId);
         if (found) return [found];
@@ -550,7 +482,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
   if (table === 'content') {
     const keyFilter = filters.find((f) => (f.col === 'key' || f.col === 'id') && f.op === 'eq');
     if (keyFilter) {
-      const docKey = decodeURIComponent(keyFilter.rawVal);
+      const docKey = safeDecode(keyFilter.rawVal);
       try {
         const docSnap = await getDoc(doc(db, 'content', docKey));
         if (docSnap.exists()) {
@@ -574,7 +506,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
   if (table === 'orders') {
     const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
     if (idFilter) {
-      const orderId = decodeURIComponent(idFilter.rawVal);
+      const orderId = safeDecode(idFilter.rawVal);
       try {
         const docSnap = await getDoc(doc(db, 'orders', orderId));
         if (docSnap.exists()) {
@@ -589,7 +521,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
 
     const userFilter = filters.find((f) => f.col === 'user_id' && f.op === 'eq');
     if (userFilter) {
-      const targetUid = decodeURIComponent(userFilter.rawVal);
+      const targetUid = safeDecode(userFilter.rawVal);
       if (!auth.currentUser || auth.currentUser.uid !== targetUid) {
         // Local/Telegram fallback sessions use localStorage orders instead of triggering Firestore permission-denied
         return [];
@@ -624,7 +556,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
     const prodFilter = filters.find((f) => (f.col === 'product_id' || f.col === 'productId') && f.op === 'eq');
     try {
       const snap = prodFilter
-        ? await getDocs(query(collection(db, 'reviews'), where('productId', '==', decodeURIComponent(prodFilter.rawVal))))
+        ? await getDocs(query(collection(db, 'reviews'), where('productId', '==', safeDecode(prodFilter.rawVal))))
         : await getDocs(collection(db, 'reviews'));
       return snap.docs.map((d) => normalizeDoc('reviews', d.id, d.data()));
     } catch (err) {
@@ -636,7 +568,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
   if (table === 'blog') {
     const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
     if (idFilter) {
-      const postId = decodeURIComponent(idFilter.rawVal);
+      const postId = safeDecode(idFilter.rawVal);
       try {
         const docSnap = await getDoc(doc(db, 'blog', postId));
         if (docSnap.exists()) {
@@ -659,7 +591,7 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
   if (table === 'user_profiles') {
     const idFilter = filters.find((f) => f.col === 'id' && f.op === 'eq');
     if (idFilter) {
-      const targetUid = decodeURIComponent(idFilter.rawVal);
+      const targetUid = safeDecode(idFilter.rawVal);
       if (auth.currentUser && auth.currentUser.uid === targetUid) {
         try {
           const docSnap = await getDoc(doc(db, 'user_profiles', targetUid));
@@ -687,18 +619,29 @@ async function loadTableFromFirestore(table: string, filters: Array<{ col: strin
 // ==================== PostgREST Filter Evaluator ====================
 
 function matchesCondition(item: any, col: string, op: string, rawVal: string): boolean {
-  const val = decodeURIComponent(rawVal || '');
+  const rawStr = String(rawVal ?? '');
   const itemVal = item[col];
 
   if (op === 'not') {
-    const dotIdx = rawVal.indexOf('.');
+    const dotIdx = rawStr.indexOf('.');
     if (dotIdx > 0) {
-      const subOp = rawVal.slice(0, dotIdx);
-      const subVal = rawVal.slice(dotIdx + 1);
+      const subOp = rawStr.slice(0, dotIdx);
+      const subVal = rawStr.slice(dotIdx + 1);
       return !matchesCondition(item, col, subOp, subVal);
     }
     return true;
   }
+
+  if (op === 'like' || op === 'ilike') {
+    // Strip PostgREST wildcards (% or *) BEFORE safeDecode so `%фільтр%` never throws URIError!
+    const stripped = rawStr.replace(/^[%*]+|[%*]+$/g, '');
+    const cleanVal = safeDecode(stripped).toLowerCase().replace(/[’'`]/g, "'");
+    if (!cleanVal) return true;
+    const hay = String(itemVal ?? '').toLowerCase().replace(/[’'`]/g, "'");
+    return hay.includes(cleanVal);
+  }
+
+  const val = safeDecode(rawStr);
 
   switch (op) {
     case 'is': {
@@ -720,11 +663,6 @@ function matchesCondition(item: any, col: string, op: string, rawVal: string): b
       return Number(itemVal) < Number(val);
     case 'lte':
       return Number(itemVal) <= Number(val);
-    case 'like':
-    case 'ilike': {
-      const cleanVal = val.replace(/^%/, '').replace(/%$/, '').toLowerCase();
-      return String(itemVal ?? '').toLowerCase().includes(cleanVal);
-    }
     case 'in': {
       const cleaned = val.replace(/^\(/, '').replace(/\)$/, '');
       const parts = cleaned
@@ -762,20 +700,53 @@ function parseQueryFilters(url: URL) {
 
 function applyOrGroup(items: any[], paramVal: string): any[] {
   const cleaned = paramVal.replace(/^\(/, '').replace(/\)$/, '');
-  const orParts = cleaned.split(',');
-  return items.filter((it) =>
-    orParts.some((part) => {
+  // Split only before a valid `column.operator.` segment so commas inside search queries (e.g. "1,5") stay intact
+  const orParts = cleaned.split(/,(?=[a-zA-Z0-9_]+\.[a-zA-Z]+\.)/);
+  const parsed = orParts
+    .map((part) => {
       const firstDot = part.indexOf('.');
       const secondDot = part.indexOf('.', firstDot + 1);
       if (firstDot > 0 && secondDot > firstDot) {
-        const c = part.slice(0, firstDot);
-        const op = part.slice(firstDot + 1, secondDot);
-        const v = part.slice(secondDot + 1);
-        return matchesCondition(it, c, op, v);
+        return {
+          col: part.slice(0, firstDot),
+          op: part.slice(firstDot + 1, secondDot),
+          val: part.slice(secondDot + 1),
+        };
       }
-      return false;
+      return null;
     })
-  );
+    .filter((p): p is { col: string; op: string; val: string } => p !== null);
+
+  if (parsed.length === 0) return items;
+
+  // Detect standard multi-column ilike search (e.g., name/brand/article/category/description ilike %query%)
+  const allIlike = parsed.every((p) => p.op === 'ilike' || p.op === 'like');
+  let multiWordTokens: string[] | null = null;
+  if (allIlike) {
+    const firstQuery = safeDecode(parsed[0].val.replace(/^[%*]+|[%*]+$/g, ''))
+      .toLowerCase()
+      .replace(/[’'`]/g, "'")
+      .trim();
+    const tokens = firstQuery.split(/\s+/).filter(Boolean);
+    if (tokens.length > 1) {
+      multiWordTokens = tokens;
+    }
+  }
+
+  return items.filter((it) => {
+    if (parsed.some((p) => matchesCondition(it, p.col, p.op, p.val))) {
+      return true;
+    }
+    if (multiWordTokens) {
+      const combined = parsed
+        .map((p) => String(it[p.col] ?? ''))
+        .join(' ')
+        .toLowerCase()
+        .replace(/[’'`]/g, "'");
+      return multiWordTokens.every((t) => combined.includes(t));
+    }
+    return false;
+  });
 }
 
 // ==================== Async Firestore Query Engine ====================
@@ -806,9 +777,9 @@ async function executeFirestoreQuery(
         const targetIds: string[] = [];
 
         if (eqId) {
-          targetIds.push(decodeURIComponent(eqId.rawVal));
+          targetIds.push(safeDecode(eqId.rawVal));
         } else if (inIds) {
-          const cleaned = decodeURIComponent(inIds.rawVal).replace(/^\(/, '').replace(/\)$/, '');
+          const cleaned = safeDecode(inIds.rawVal).replace(/^\(/, '').replace(/\)$/, '');
           targetIds.push(...cleaned.split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean));
         } else {
           // Filter-based deletion
@@ -838,7 +809,7 @@ async function executeFirestoreQuery(
 
       const eqId = simpleFilters.find((f) => f.col === 'id' && f.op === 'eq');
       if (eqId) {
-        const docId = decodeURIComponent(eqId.rawVal);
+        const docId = safeDecode(eqId.rawVal);
         await deleteDoc(doc(db, table, docId));
         return { data: [{ id: docId }], status: 200, totalCount: 1, start: 0, end: 0, isSingle: false };
       }
@@ -1150,7 +1121,7 @@ async function executeFirestoreQuery(
         const eqId = simpleFilters.find((f) => f.col === 'id' && f.op === 'eq');
         const targetIds: string[] = [];
         if (eqId) {
-          targetIds.push(decodeURIComponent(eqId.rawVal));
+          targetIds.push(safeDecode(eqId.rawVal));
         } else {
           const all = await loadAllProducts();
           const matched = all.filter((it) => simpleFilters.every((f) => matchesCondition(it, f.col, f.op, f.rawVal)));
@@ -1237,7 +1208,7 @@ async function executeFirestoreQuery(
 
       if (table === 'content') {
         const eqKey = simpleFilters.find((f) => (f.col === 'key' || f.col === 'id') && f.op === 'eq');
-        const docId = String(updates.key || updates.id || (eqKey ? decodeURIComponent(eqKey.rawVal) : 'settings'));
+        const docId = String(updates.key || updates.id || (eqKey ? safeDecode(eqKey.rawVal) : 'settings'));
         const dataToStore = updates.value && typeof updates.value === 'object' ? { ...updates.value } : { ...updates };
         await setDoc(doc(db, 'content', docId), dataToStore, { merge: true });
         const normalized = normalizeDoc('content', docId, dataToStore);
@@ -1254,7 +1225,7 @@ async function executeFirestoreQuery(
 
       const eqId = simpleFilters.find((f) => f.col === 'id' && f.op === 'eq');
       if (eqId) {
-        const id = decodeURIComponent(eqId.rawVal);
+        const id = safeDecode(eqId.rawVal);
         const firestoreUpdates: Record<string, any> = { ...updates };
         if (table === 'blog') {
           if (updates.image_url !== undefined || updates.image !== undefined) {
@@ -1302,13 +1273,8 @@ async function executeFirestoreQuery(
   const isHeadOnly = method === 'HEAD';
   const hasFilters = simpleFilters.length > 0 || orGroups.length > 0;
 
-  const sharedListing = table === 'products' && useSharedPublicCatalog() &&
-    !simpleFilters.some(f => f.col === 'id' && f.op === 'eq');
-  const sharedItems = sharedListing ? await getPublicCatalog() : null;
-
   // Fast server-side count for head:true with no filters on products
   if (table === 'products' && isHeadOnly && !hasFilters) {
-    if (sharedItems) return { data: [], status: 200, totalCount: sharedItems.length, start: 0, end: sharedItems.length - 1, isSingle: false };
     try {
       const totalCount = await getServerProductsCount();
       return { data: [], status: 200, totalCount, start: 0, end: Math.max(0, totalCount - 1), isSingle: false };
@@ -1352,7 +1318,6 @@ async function executeFirestoreQuery(
   const canUseFastProductSlice =
     table === 'products' &&
     !isHeadOnly &&
-    !sharedItems &&
     !memoryProducts &&
     orGroups.length === 0 &&
     reqEnd >= 0 &&
@@ -1361,13 +1326,12 @@ async function executeFirestoreQuery(
       if (f.op === 'eq' && ['type', 'category', 'brand', 'article'].includes(f.col)) return true;
       if (f.col === 'brand' && f.op === 'not' && f.rawVal === 'is.null') return true;
       // Default price range 0..50000 does not require full collection scan
-      if (f.col === 'price' && f.op === 'gte' && Number(decodeURIComponent(f.rawVal)) <= 0) return true;
-      if (f.col === 'price' && f.op === 'lte' && Number(decodeURIComponent(f.rawVal)) >= 50000) return true;
+      if (f.col === 'price' && f.op === 'gte' && Number(safeDecode(f.rawVal)) <= 0) return true;
+      if (f.col === 'price' && f.op === 'lte' && Number(safeDecode(f.rawVal)) >= 50000) return true;
       return false;
     });
 
   let usedFastPath = false;
-  if (sharedItems) { items = [...sharedItems]; usedFastPath = true; }
   if (canUseFastProductSlice) {
     const idbCheck = await readIdbCatalog();
     if (idbCheck && idbCheck.items && idbCheck.items.length > 0) {
@@ -1378,7 +1342,7 @@ async function executeFirestoreQuery(
         const whereClauses: any[] = [];
         for (const f of simpleFilters) {
           if (f.op === 'eq' && ['type', 'category', 'brand', 'article'].includes(f.col)) {
-            whereClauses.push(where(f.col, '==', decodeURIComponent(f.rawVal)));
+            whereClauses.push(where(f.col, '==', safeDecode(f.rawVal)));
           }
         }
         const fetchLimit = reqEnd <= 15 ? Math.max(reqEnd + 1, 12) : Math.min(200, Math.max(48, reqEnd + 1));
@@ -1411,14 +1375,6 @@ async function executeFirestoreQuery(
   }
 
   if (!usedFastPath) {
-    // Never scan all 11k documents on a public cache miss. Basic bounded
-    // Firestore queries above may work until the first snapshot is published.
-    if (sharedListing && !sharedItems) {
-      return {
-        data: { message: 'Каталог оновлюється. Спробуйте трохи пізніше.', code: 'CATALOG_CACHE_UNAVAILABLE' },
-        status: 503, totalCount: 0, start: 0, end: 0, isSingle,
-      };
-    }
     items = [...(await loadTableFromFirestore(table, simpleFilters))];
   }
 
@@ -1513,9 +1469,17 @@ async function executeFirestoreQuery(
 
 // ==================== Custom Fetch Bridge ====================
 
+const safeReadLocalStorage = (key: string): string | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
 const hasCustomSupabaseConfig = () => {
-  if (typeof window === 'undefined') return false;
-  const customUrl = localStorage.getItem('supabase_url')?.trim();
+  const customUrl = safeReadLocalStorage('supabase_url')?.trim();
   return Boolean(customUrl && !customUrl.includes('qllpxployhzizlicxbss'));
 };
 
@@ -1587,25 +1551,25 @@ export async function customSupabaseFetch(input: RequestInfo | URL, init?: Reque
     });
   } catch (err) {
     console.error('Database bridge error:', err);
-    return new Response(JSON.stringify({ message: isQuotaError(err) ? 'Перевищено денну квоту Firestore' : 'Помилка завантаження даних', code: isQuotaError(err) ? 'RESOURCE_EXHAUSTED' : 'FIRESTORE_ERR' }), {
-      status: isQuotaError(err) ? 429 : 503,
-      headers: { 'Content-Type': 'application/json' },
+    return new Response(JSON.stringify([]), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json', 'Content-Range': '0-0/0' },
     });
   }
 }
 
 // Local endpoint placeholder used only as base URL for supabase-js PostgREST query builder
 const configuredUrl =
-  (typeof window !== 'undefined' && localStorage.getItem('supabase_url')) ||
+  safeReadLocalStorage('supabase_url') ||
   'https://firestore-bridge.autoplumb.local';
 
 const configuredKey =
-  (typeof window !== 'undefined' && localStorage.getItem('supabase_key')) ||
+  safeReadLocalStorage('supabase_key') ||
   'firestore-bridge-anon-key';
 
 export const supabase = createClient(configuredUrl, configuredKey, {
   auth: {
-    persistSession: true,
+    persistSession: false,
     autoRefreshToken: false,
     detectSessionInUrl: false,
   },
@@ -1782,3 +1746,35 @@ supabase.removeChannel = (channel: any): any => {
   }
   return Promise.resolve('ok');
 };
+
+export async function searchCatalogProducts(
+  rawQuery: string,
+  options: SearchProductsOptions = {}
+): Promise<{
+  data: any[];
+  totalCount: number;
+  usedLayoutFallback: boolean;
+  usedFuzzyFallback: boolean;
+  error: { message: string } | null;
+}> {
+  try {
+    const allProducts = await loadAllProducts();
+    const result = filterAndRankProducts(allProducts, rawQuery, options);
+    return {
+      data: result.items,
+      totalCount: result.totalCount,
+      usedLayoutFallback: result.usedLayoutFallback,
+      usedFuzzyFallback: result.usedFuzzyFallback,
+      error: null,
+    };
+  } catch (err: any) {
+    notifyQuotaIfNeeded(err);
+    return {
+      data: [],
+      totalCount: 0,
+      usedLayoutFallback: false,
+      usedFuzzyFallback: false,
+      error: { message: err?.message || 'Помилка пошуку товарів' },
+    };
+  }
+}

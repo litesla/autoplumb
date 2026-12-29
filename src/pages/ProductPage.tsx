@@ -1,8 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { Link, useParams, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
 import { Product } from '../lib/utils';
-import { getSanitizedProductGallery, getCuratedFallback, isSpecsPhotoApproved, isSpecsPhotoManual } from '../services/productImageService';
+import { getSanitizedProductGallery, getCuratedFallback } from '../services/productImageService';
 import { useCart } from '../context/CartContext';
 import { useWishlist } from '../context/WishlistContext';
 import { ShoppingCart, ChevronLeft, ChevronRight, ArrowLeft, Package, ShieldCheck, Truck, Check, Heart } from 'lucide-react';
@@ -10,7 +10,7 @@ import { motion } from 'motion/react';
 import { ProductCard } from '../components/ProductCard';
 import { ProductReviews } from '../components/ProductReviews';
 import { triggerHaptic } from '../lib/telegram';
-import { updatePageMeta, setProductStructuredData } from '../lib/seo';
+import { buildProductJsonLd, updatePageMeta, upsertJsonLd } from '../lib/seo';
 
 const ProductPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
@@ -20,7 +20,6 @@ const ProductPage: React.FC = () => {
   const [product, setProduct] = useState<Product | null>(null);
   const [recommendedProducts, setRecommendedProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
-  const [productError, setProductError] = useState<string | null>(null);
   const [currentImage, setCurrentImage] = useState(0);
   const [isAdded, setIsAdded] = useState(false);
   const [touchStartX, setTouchStartX] = useState<number | null>(null);
@@ -28,30 +27,57 @@ const ProductPage: React.FC = () => {
   useEffect(() => {
     setCurrentImage(0);
     setLoading(true);
-    setProduct(null);
-    setProductError(null);
-    let cancelled = false;
     const fetchProduct = async () => {
       if (!id) return;
       try {
-        const { data, error } = await supabase
+        const { data } = await supabase
           .from('products')
           .select('*')
           .eq('id', id)
           .single();
 
-        if (error && error.code !== 'PGRST116') throw error;
-        if (cancelled) return;
         if (data) {
           const productData = { ...data, image: data.image_url || data.image } as Product;
           setProduct(productData);
+          const gallery = getSanitizedProductGallery(productData);
+          const heroImg =
+            gallery[0] ||
+            getCuratedFallback(productData.name, productData.type, productData.category, productData.id);
+          const cleanDesc = (productData.description || '').replace(/\s+/g, ' ').trim();
+          const artPart = productData.article ? ` (арт. ${productData.article})` : '';
+          const metaDesc = cleanDesc
+            ? `${productData.name}${artPart} — ${productData.price} ₴. ${cleanDesc.slice(0, 110)}`
+            : `Купити ${productData.name}${artPart} за ціною ${productData.price} ₴ в магазині Autoplamb. Доставка Новою Поштою по Україні, оплата при отриманні.`;
+          updatePageMeta({
+            title: `${productData.name} — купити в Autoplamb`,
+            description: metaDesc,
+            canonicalPath: `/product/${encodeURIComponent(String(productData.id))}`,
+            ogType: 'product',
+            ogImage: heroImg,
+            priceAmount: Number(productData.price) || undefined,
+            priceCurrency: 'UAH',
+          });
+          upsertJsonLd(
+            'product',
+            buildProductJsonLd({
+              id: productData.id,
+              name: productData.name,
+              description: metaDesc,
+              price: Number(productData.price) || 0,
+              stock: Number(productData.stock) || 0,
+              type: productData.type === 'plumbing' ? 'plumbing' : 'auto',
+              category: productData.category,
+              brand: productData.brand,
+              article: productData.article,
+              images: gallery.length > 0 ? gallery : [heroImg],
+            })
+          );
           fetchRecommended(productData.category, data.id);
         }
       } catch (error) {
         console.error('Error fetching product:', error);
-        if (!cancelled) setProductError('Не вдалося перевірити актуальні дані товару. Спробуйте пізніше.');
       } finally {
-        if (!cancelled) setLoading(false);
+        setLoading(false);
       }
     };
 
@@ -65,7 +91,7 @@ const ProductPage: React.FC = () => {
           .order('created_at', { ascending: false })
           .limit(12);
 
-        if (data && !cancelled) {
+        if (data) {
           const productsData = data.map(doc => ({ ...doc, image: doc.image_url || doc.image } as Product));
           setRecommendedProducts(productsData);
         }
@@ -76,25 +102,10 @@ const ProductPage: React.FC = () => {
 
     fetchProduct();
     window.scrollTo(0, 0);
-    return () => { cancelled = true; };
+    return () => {
+      upsertJsonLd('product', null);
+    };
   }, [id]);
-
-  useEffect(() => {
-    if (!product || String(product.id) !== id) return;
-    const cleanDesc = (product.description || '').replace(/\s+/g, ' ').trim();
-    const metaDesc = cleanDesc
-      ? `${product.name} — ${product.price} ₴. ${cleanDesc.slice(0, 115)}`
-      : `Купити ${product.name} за ціною ${product.price} ₴ в магазині Autoplamb. Доставка Новою Поштою по Україні, оплата при отриманні.`;
-    // Do not advertise generic category fallback pictures as actual product photos.
-    const gallery = getSanitizedProductGallery(product);
-    const rawImages = (product.image || product.image_url || '').split(/,(?=\s*(?:https?:|data:|\/))/i).map(url => url.trim());
-    const image = (isSpecsPhotoApproved(product.specs) || isSpecsPhotoManual(product.specs))
-      ? gallery.find(url => rawImages.includes(url)) : undefined;
-    const canonicalPath = `/product/${encodeURIComponent(String(product.id))}`;
-    updatePageMeta({ title: `${product.name} — купити в Autoplamb`, description: metaDesc, canonicalPath, ogType: 'product', ogImage: image });
-    setProductStructuredData({ ...product, image });
-    return () => setProductStructuredData();
-  }, [id, product]);
 
   if (loading) {
     return (
@@ -107,7 +118,7 @@ const ProductPage: React.FC = () => {
   if (!product) {
     return (
       <div className="min-h-screen bg-[#f5f6f8] dark:bg-[#111318] flex flex-col items-center justify-center p-4 text-center">
-        <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-white mb-4">{productError || 'Товар не знайдено'}</h2>
+        <h2 className="text-2xl font-display font-bold text-slate-900 dark:text-white mb-4">Товар не знайдено</h2>
         <button
           type="button"
           onClick={() => navigate('/')}
@@ -164,14 +175,40 @@ const ProductPage: React.FC = () => {
     <div className="min-h-screen bg-[#f5f6f8] dark:bg-[#111318] flex flex-col transition-colors">
       <main className="flex-1 pt-3 sm:pt-8 pb-24 sm:pb-14">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8">
-          <button
-            type="button"
-            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
-            className="hidden md:inline-flex min-h-[40px] items-center gap-2 text-slate-500 dark:text-zinc-400 hover:text-blue-600 transition-colors mb-4 group cursor-pointer"
-          >
-            <ArrowLeft size={17} className="group-hover:-translate-x-1 transition-transform" />
-            <span className="font-medium text-sm">Назад</span>
-          </button>
+          <div className="hidden md:flex items-center justify-between gap-4 mb-4">
+            <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400 min-w-0">
+              <Link to="/" className="hover:text-blue-600 transition-colors shrink-0">Головна</Link>
+              <span>/</span>
+              <Link
+                to={`/catalog/${product.type === 'plumbing' ? 'plumbing' : 'auto'}`}
+                className="hover:text-blue-600 transition-colors shrink-0"
+              >
+                {product.type === 'plumbing' ? 'Сантехніка' : 'Автозапчастини'}
+              </Link>
+              {product.category && (
+                <>
+                  <span>/</span>
+                  <Link
+                    to={`/catalog/${product.type === 'plumbing' ? 'plumbing' : 'auto'}/${encodeURIComponent(product.category)}`}
+                    className="hover:text-blue-600 transition-colors truncate max-w-[200px]"
+                  >
+                    {product.category}
+                  </Link>
+                </>
+              )}
+              <span>/</span>
+              <span className="text-slate-700 dark:text-zinc-300 font-medium truncate">{product.name}</span>
+            </nav>
+
+            <button
+              type="button"
+              onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
+              className="inline-flex min-h-[36px] items-center gap-1.5 text-slate-500 dark:text-zinc-400 hover:text-blue-600 transition-colors group cursor-pointer shrink-0"
+            >
+              <ArrowLeft size={16} className="group-hover:-translate-x-1 transition-transform" />
+              <span className="font-medium text-xs">Назад</span>
+            </button>
+          </div>
 
           <div className="bg-white dark:bg-[#181b22] border border-slate-200/75 dark:border-zinc-800/80 rounded-2xl overflow-hidden flex flex-col lg:flex-row">
             {/* Image Gallery */}
@@ -290,11 +327,9 @@ const ProductPage: React.FC = () => {
                 </h1>
 
                 <div className="flex items-center gap-2.5 text-xs font-medium text-slate-500 dark:text-zinc-400">
-                  <span className={`inline-flex items-center gap-1 font-bold ${typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-500 dark:text-zinc-400'}`}>
-                    {typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock > 0 && <Check size={13} strokeWidth={2.5} />}
-                    <span>{typeof product.stock === 'number' && Number.isFinite(product.stock) && product.stock >= 0
-                      ? product.stock > 0 ? 'В наявності' : 'Немає в наявності'
-                      : 'Наявність уточнюйте'}</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-bold">
+                    <Check size={13} strokeWidth={2.5} />
+                    <span>В наявності</span>
                   </span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono text-[11px]">Арт. {product.article || `AP-${product.id}`}</span>

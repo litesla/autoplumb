@@ -40,6 +40,10 @@ export interface AutopilotSettings {
   minRelevance: number;
   batchFlushSize: number;
   prioritizeInStock: boolean;
+  preferDirectCdnUrls: boolean;
+  dailyWriteLimit: number;
+  turboMode: boolean;
+  protectUpdatedPhotos: boolean;
 }
 
 export interface AutopilotPersistedState {
@@ -74,18 +78,59 @@ export interface AutopilotQueueItem {
   isDuplicate: boolean;
   isMissing: boolean;
   isBad: boolean;
+  duplicateClusterSize: number;
   bucket: 'in_stock' | 'out_of_stock';
 }
 
 export const AUTOPILOT_STORAGE_KEY = 'autoplumb_photo_autopilot_v2';
+export const DAILY_WRITES_STORAGE_KEY = 'autoplumb_firestore_daily_writes_v1';
 
 export const DEFAULT_AUTOPILOT_SETTINGS: AutopilotSettings = {
   scope: 'missing_and_duplicates',
-  useAiQueryExpansion: true,
+  useAiQueryExpansion: false,
   minRelevance: 20,
-  batchFlushSize: 10,
+  batchFlushSize: 16,
   prioritizeInStock: true,
+  preferDirectCdnUrls: true,
+  dailyWriteLimit: 15000,
+  turboMode: true,
+  protectUpdatedPhotos: true,
 };
+
+function getCurrentQuotaDayKey(): string {
+  // Firestore daily quotas reset on a 24h cycle; UTC date gives a deterministic daily bucket
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function getDailyFirestoreWriteCount(): { dateKey: string; writes: number } {
+  const today = getCurrentQuotaDayKey();
+  try {
+    const raw = localStorage.getItem(DAILY_WRITES_STORAGE_KEY);
+    if (!raw) return { dateKey: today, writes: 0 };
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.dateKey === today && Number.isFinite(Number(parsed.writes))) {
+      return { dateKey: today, writes: Math.max(0, Number(parsed.writes)) };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { dateKey: today, writes: 0 };
+}
+
+export function recordDailyFirestoreWrites(delta: number): number {
+  const safeDelta = Math.max(0, Math.floor(Number(delta) || 0));
+  const current = getDailyFirestoreWriteCount();
+  const next = current.writes + safeDelta;
+  try {
+    localStorage.setItem(
+      DAILY_WRITES_STORAGE_KEY,
+      JSON.stringify({ dateKey: current.dateKey, writes: next })
+    );
+  } catch {
+    // Ignore storage write errors
+  }
+  return next;
+}
 
 export function normalizeSourceTrackingKey(url?: string | null): string {
   const clean = normalizeImageUrl(String(url || ''));
@@ -112,7 +157,7 @@ export function parseSpecsSafe(specs: any): Record<string, any> {
 
 export function createInitialAutopilotState(): AutopilotPersistedState {
   return {
-    version: 2,
+    version: 4,
     sessionId: `ap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
     updatedAt: new Date().toISOString(),
     settings: { ...DEFAULT_AUTOPILOT_SETTINGS },
@@ -138,14 +183,27 @@ export function loadAutopilotState(): AutopilotPersistedState {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return createInitialAutopilotState();
     const base = createInitialAutopilotState();
+    const parsedVer = Number(parsed.version || 0);
+    const isLegacyVersion = parsedVer < 3;
+    const isPreV4 = parsedVer < 4;
+    const mergedSettings: AutopilotSettings = {
+      ...DEFAULT_AUTOPILOT_SETTINGS,
+      ...(parsed.settings || {}),
+    };
+    // Upgrade legacy slow settings to Turbo v3+ defaults automatically
+    if (isLegacyVersion) {
+      if (mergedSettings.batchFlushSize <= 40) mergedSettings.batchFlushSize = 80;
+      mergedSettings.turboMode = true;
+      mergedSettings.protectUpdatedPhotos = true;
+      mergedSettings.useAiQueryExpansion = false;
+    }
     return {
       ...base,
       ...parsed,
-      settings: {
-        ...DEFAULT_AUTOPILOT_SETTINGS,
-        ...(parsed.settings || {}),
-      },
-      processedIds: Array.isArray(parsed.processedIds) ? parsed.processedIds : [],
+      version: 4,
+      settings: mergedSettings,
+      // Reset stale processedIds on v4 upgrade so previously skipped mass-duplicate clusters enter the Turbo queue cleanly
+      processedIds: isPreV4 ? [] : Array.isArray(parsed.processedIds) ? parsed.processedIds : [],
       needsReview: parsed.needsReview && typeof parsed.needsReview === 'object' ? parsed.needsReview : {},
       rejectedSourceUrls: Array.isArray(parsed.rejectedSourceUrls) ? parsed.rejectedSourceUrls : [],
       rejectedHashes: Array.isArray(parsed.rejectedHashes) ? parsed.rejectedHashes : [],
@@ -224,7 +282,7 @@ export function buildGlobalUniquenessRegistry(
         id,
         stock: Number(p.stock ?? 0) || 0,
         price: Number(p.price ?? 0) || 0,
-        manual: Boolean(specsObj.photoManual),
+        manual: Boolean(specsObj.photoManual === true),
       });
       docsByUrl.set(normUrl, bucket);
     }
@@ -269,11 +327,49 @@ export function buildGlobalUniquenessRegistry(
  *  - Bucket 2: Out-of-stock products (stock <= 0), sorted by price desc, name asc
  * Excludes items already processed in the current checkpoint or sitting in `needsReview`.
  */
+export interface DuplicatePhotoCluster {
+  url: string;
+  count: number;
+  inStockCount: number;
+  sampleName: string;
+}
+
+export function getTopDuplicatePhotoClusters(
+  products: any[],
+  minCount = 5,
+  limit = 8
+): DuplicatePhotoCluster[] {
+  const map = new Map<string, { count: number; inStockCount: number; sampleName: string }>();
+  for (const p of products) {
+    const raw = String(p.raw_image_url ?? p.image_url ?? p.image ?? '').trim();
+    const firstToken = splitProductImageUrls(raw)[0] || raw;
+    const normUrl = normalizeImageUrl(firstToken);
+    if (!normUrl || normUrl === '/images/photo-soon.svg' || normUrl.endsWith('/images/photo-soon.svg')) continue;
+    const stock = Number(p.stock ?? 0) || 0;
+    const existing = map.get(normUrl);
+    if (existing) {
+      existing.count++;
+      if (stock > 0) existing.inStockCount++;
+    } else {
+      map.set(normUrl, {
+        count: 1,
+        inStockCount: stock > 0 ? 1 : 0,
+        sampleName: String(p.name || '').trim(),
+      });
+    }
+  }
+  return Array.from(map.entries())
+    .filter(([, v]) => v.count >= minCount)
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, limit)
+    .map(([url, v]) => ({ url, ...v }));
+}
+
 export function buildAutopilotPriorityQueue(
   products: any[],
   state: AutopilotPersistedState,
   registry: ReturnType<typeof buildGlobalUniquenessRegistry>,
-  options?: { includeReviewItems?: boolean; onlyIds?: Set<string> }
+  options?: { includeReviewItems?: boolean; onlyIds?: Set<string>; targetImageUrl?: string }
 ): {
   queue: AutopilotQueueItem[];
   inStockCount: number;
@@ -281,14 +377,18 @@ export function buildAutopilotPriorityQueue(
   totalCatalogEligible: number;
   duplicateSecondaryCount: number;
   missingCount: number;
+  protectedCount: number;
 } {
   const processedSet = new Set(state.processedIds);
   const reviewSet = new Set(Object.keys(state.needsReview));
   const scope = state.settings.scope;
+  const protectUpdated = state.settings.protectUpdatedPhotos !== false;
+  const normalizedTargetUrl = options?.targetImageUrl ? normalizeImageUrl(options.targetImageUrl) : '';
 
   const eligibleAll: AutopilotQueueItem[] = [];
   let duplicateSecondaryCount = 0;
   let missingCount = 0;
+  let protectedCount = 0;
 
   for (const p of products) {
     const id = String(p.id);
@@ -297,25 +397,52 @@ export function buildAutopilotPriorityQueue(
     const raw = String(p.raw_image_url ?? p.image_url ?? p.image ?? '').trim();
     const firstToken = splitProductImageUrls(raw)[0] || raw;
     const normUrl = normalizeImageUrl(firstToken);
+
+    if (normalizedTargetUrl && normUrl !== normalizedTargetUrl) continue;
+
+    const specsObj = parseSpecsSafe(p.specs);
     const freq = normUrl ? registry.urlFrequency.get(normUrl) || 0 : 0;
     const isMissing = !normUrl;
     const isBad = Boolean(normUrl && isWatermarkedOrBadPhoto(normUrl, String(p.name || '')));
-    // A product is a "duplicate secondary" if its photo is shared with >= 2 items AND it is NOT the primary keeper
+    const isLocalStudio = Boolean(normUrl && normUrl.startsWith('/images/'));
+    const isManual = specsObj.photoManual === true;
+
+    // A product is a duplicate if its photo is shared across >= 2 items AND either:
+    //  - it is NOT the primary keeper, OR
+    //  - it is a massive generic /images/ fallback clone (freq >= 5) that was NOT manually set by admin
+    const isMassiveGenericClone = Boolean(isLocalStudio && freq >= 5 && !isManual);
     const isDuplicate = Boolean(
-      normUrl && freq >= 2 && registry.primaryKeeperByUrl.get(normUrl) !== id
+      normUrl &&
+        freq >= 2 &&
+        (registry.primaryKeeperByUrl.get(normUrl) !== id || isMassiveGenericClone)
     );
+
+    // Protect genuinely updated unique/manual products, NEVER protect legacy mass-duplicated /images/ clones
+    // that were previously stamped `photoApproved: true` by an old auto-balancer!
+    const isUserUpdated = Boolean(
+      !isMissing &&
+        !isBad &&
+        !isDuplicate &&
+        (isManual || (specsObj.photoApproved === true && !isLocalStudio && freq <= 1))
+    );
+    if (protectUpdated && isUserUpdated && !options?.onlyIds && !normalizedTargetUrl) {
+      protectedCount++;
+      continue;
+    }
 
     if (isMissing) missingCount++;
     if (isDuplicate) duplicateSecondaryCount++;
 
     let needsPhoto = false;
-    if (scope === 'missing_only') {
+    if (normalizedTargetUrl) {
+      needsPhoto = !isManual || isDuplicate;
+    } else if (scope === 'missing_only') {
       needsPhoto = isMissing;
     } else if (scope === 'missing_and_duplicates') {
       needsPhoto = isMissing || isDuplicate || isBad;
     } else {
       // all_issues: missing, any duplicate secondary, bad/watermarked, or local generic studio asset
-      needsPhoto = isMissing || isDuplicate || isBad || normUrl.startsWith('/images/');
+      needsPhoto = isMissing || isDuplicate || isBad || isLocalStudio;
     }
 
     if (!needsPhoto && !options?.onlyIds) continue;
@@ -336,23 +463,30 @@ export function buildAutopilotPriorityQueue(
       isDuplicate,
       isMissing,
       isBad,
+      duplicateClusterSize: freq,
       bucket: stock > 0 ? 'in_stock' : 'out_of_stock',
     });
   }
 
   const remaining = eligibleAll.filter((item) => {
-    if (options?.onlyIds) return true;
+    if (options?.onlyIds || normalizedTargetUrl) return true;
     if (processedSet.has(item.id)) return false;
     if (!options?.includeReviewItems && reviewSet.has(item.id)) return false;
     return true;
   });
 
-  // Sort: In-stock first (if enabled), missing before duplicates, then stock desc, price desc
+  // Sort: In-stock first (if enabled), missing first, then LARGEST duplicate clusters (e.g. 921x first!), then stock & price desc
   remaining.sort((a, b) => {
     if (state.settings.prioritizeInStock) {
       if (a.bucket !== b.bucket) return a.bucket === 'in_stock' ? -1 : 1;
     }
     if (a.isMissing !== b.isMissing) return a.isMissing ? -1 : 1;
+    const aHuge = a.duplicateClusterSize >= 10 ? a.duplicateClusterSize : 0;
+    const bHuge = b.duplicateClusterSize >= 10 ? b.duplicateClusterSize : 0;
+    if (aHuge !== bHuge) return bHuge - aHuge;
+    if (a.duplicateClusterSize !== b.duplicateClusterSize) {
+      return b.duplicateClusterSize - a.duplicateClusterSize;
+    }
     if (a.stock !== b.stock) return b.stock - a.stock;
     if (a.price !== b.price) return b.price - a.price;
     return a.name.localeCompare(b.name, 'uk');
@@ -368,6 +502,7 @@ export function buildAutopilotPriorityQueue(
     totalCatalogEligible: eligibleAll.length,
     duplicateSecondaryCount,
     missingCount,
+    protectedCount,
   };
 }
 

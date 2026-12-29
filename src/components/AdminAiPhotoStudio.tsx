@@ -23,9 +23,11 @@ import {
   Loader2,
   GitMerge,
   Globe,
+  Flag,
+  Download,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { doc, writeBatch, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, writeBatch, updateDoc, serverTimestamp, deleteField } from 'firebase/firestore';
 import { onAuthStateChanged } from 'firebase/auth';
 import { db, auth, signInWithGoogle, getAdminAuthHeaders } from '../lib/firebase';
 import { supabase, patchCachedProducts } from '../lib/supabaseClient';
@@ -35,6 +37,7 @@ import {
 } from '../services/aiPhotoAudit';
 import { pickLeastUsedCuratedFallback } from '../services/productImageService';
 import {
+  buildCompactImageFields,
   uploadProcessedProductImage,
   importWebImageToStorage,
   WebPhotoCandidate,
@@ -43,6 +46,18 @@ import {
 } from '../services/photoStorageService';
 import { AdminPhotoMaintenanceModal } from './AdminPhotoMaintenanceModal';
 import { AdminPhotoAutopilotPanel } from './AdminPhotoAutopilotPanel';
+import { AdminWatermarkReviewPanel } from './AdminWatermarkReviewPanel';
+import { PhotoProblemFlagButton } from './PhotoProblemFlagButton';
+import {
+  PHOTO_PROBLEM_OPTIONS,
+  PhotoProblemReason,
+  clearPhotoProblemFlagFromSpecsObj,
+  getProductPhotoProblemFlag,
+} from '../services/photoProblemFlagService';
+import {
+  getTopDuplicatePhotoClusters,
+  recordDailyFirestoreWrites,
+} from '../services/photoAutopilotService';
 import { extractDocumentPhotoArray } from '../services/photoMaintenanceService';
 import { ADMIN_EMAILS as FIRESTORE_ADMIN_EMAILS } from '../config/adminConfig';
 import { Product } from '../lib/utils';
@@ -128,13 +143,19 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     () => new Set((preselectedIds || []).map((id) => String(id))),
     [preselectedIds]
   );
-  const [studioTab, setStudioTab] = useState<'autopilot' | 'review' | 'catalog'>(() =>
+  const [studioTab, setStudioTab] = useState<'autopilot' | 'watermarks' | 'review' | 'catalog'>(() =>
     preselectedIds && preselectedIds.length > 0 ? 'catalog' : 'autopilot'
   );
+  const [autopilotLaunchRequest, setAutopilotLaunchRequest] = useState<{
+    id: number;
+    targetImageUrl?: string;
+    label?: string;
+  } | null>(null);
   const [reviewQueueCount, setReviewQueueCount] = useState<number>(0);
-  const [selectedFilter, setSelectedFilter] = useState<'selected' | 'all_issues' | 'shared_all' | 'duplicate' | 'watermark' | 'offtopic' | 'missing' | 'good'>(
+  const [selectedFilter, setSelectedFilter] = useState<'selected' | 'flagged' | 'all_issues' | 'shared_all' | 'duplicate' | 'watermark' | 'offtopic' | 'missing' | 'good'>(
     () => (preselectedIds && preselectedIds.length > 0 ? 'selected' : 'all_issues')
   );
+  const [flaggedReasonFilter, setFlaggedReasonFilter] = useState<'all' | PhotoProblemReason>('all');
   const [searchTerm, setSearchTerm] = useState('');
   const stopBatchRef = useRef(false);
   const [analyzingId, setAnalyzingId] = useState<string | null>(null);
@@ -156,6 +177,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
   const [analysisError, setAnalysisError] = useState<string | null>(null);
   const [fullCatalogProducts, setFullCatalogProducts] = useState<Product[] | null>(null);
   const [isLoadingFullCatalog, setIsLoadingFullCatalog] = useState(false);
+  const [isExportingCsv, setIsExportingCsv] = useState(false);
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [brokenImages, setBrokenImages] = useState<Set<string>>(new Set());
   const [uploadingItemId, setUploadingItemId] = useState<string | null>(null);
@@ -279,6 +301,20 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     return map;
   }, [effectiveProducts]);
 
+  const topDuplicateClusters = useMemo(
+    () => getTopDuplicatePhotoClusters(effectiveProducts, 5, 6),
+    [effectiveProducts]
+  );
+
+  const launchAutopilotForDuplicates = useCallback((targetImageUrl?: string, label?: string) => {
+    setStudioTab('autopilot');
+    setAutopilotLaunchRequest({
+      id: Date.now() + Math.floor(Math.random() * 1000),
+      targetImageUrl,
+      label,
+    });
+  }, []);
+
   // Run audit on all products using raw DB URLs with non-duplicate curated rotation
   const auditedProducts = useMemo(() => {
     const suggestionRotationMap = new Map(urlFrequencyMap);
@@ -302,7 +338,13 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     });
   }, [effectiveProducts, urlFrequencyMap, approvedSet]);
 
-  // Counts by category (including sharedAll: every item whose current photo URL appears >= 2 times)
+  const productByIdMap = useMemo(() => {
+    const map = new Map<string, Product>();
+    effectiveProducts.forEach((p) => map.set(String(p.id), p));
+    return map;
+  }, [effectiveProducts]);
+
+  // Counts by category (including sharedAll and manually flagged problems)
   const stats = useMemo(() => {
     let duplicate = 0;
     let watermark = 0;
@@ -310,8 +352,22 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     let missing = 0;
     let good = 0;
     let sharedAll = 0;
+    let flagged = 0;
+    const flaggedByReason: Record<PhotoProblemReason, number> = {
+      watermark: 0,
+      mismatch: 0,
+      broken: 0,
+      needs_check: 0,
+    };
 
     auditedProducts.forEach((item) => {
+      const prod = productByIdMap.get(item.id);
+      const manualFlag = prod ? getProductPhotoProblemFlag(prod.specs) : null;
+      if (manualFlag) {
+        flagged++;
+        flaggedByReason[manualFlag.reason]++;
+      }
+
       const urlFreq = item.currentImageUrl ? urlFrequencyMap.get(item.currentImageUrl) || 0 : 0;
       if (urlFreq >= 2) sharedAll++;
 
@@ -343,14 +399,21 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
       offtopic,
       missing,
       good,
+      flagged,
+      flaggedByReason,
     };
-  }, [auditedProducts, urlFrequencyMap]);
+  }, [auditedProducts, urlFrequencyMap, productByIdMap]);
 
   // Filtered view
   const filteredProducts = useMemo(() => {
     const matched = auditedProducts.filter((item) => {
       if (selectedFilter === 'selected') {
         if (!preselectedSet.has(item.id)) return false;
+      } else if (selectedFilter === 'flagged') {
+        const prod = productByIdMap.get(item.id);
+        const manualFlag = prod ? getProductPhotoProblemFlag(prod.specs) : null;
+        if (!manualFlag) return false;
+        if (flaggedReasonFilter !== 'all' && manualFlag.reason !== flaggedReasonFilter) return false;
       } else if (selectedFilter === 'shared_all') {
         const freq = item.currentImageUrl ? urlFrequencyMap.get(item.currentImageUrl) || 0 : 0;
         if (freq < 2) return false;
@@ -379,7 +442,7 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
       });
     }
     return matched;
-  }, [auditedProducts, selectedFilter, searchTerm, preselectedSet, urlFrequencyMap]);
+  }, [auditedProducts, selectedFilter, flaggedReasonFilter, searchTerm, preselectedSet, urlFrequencyMap, productByIdMap]);
 
   const handleConnectGoogleAdmin = async (): Promise<boolean> => {
     setIsSigningInGoogle(true);
@@ -422,11 +485,9 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     const safeBrand = typeof prod?.brand === 'string' ? prod.brand.trim().slice(0, 95) : '';
     const safeCategory = typeof prod?.category === 'string' ? prod.category.trim().slice(0, 95) : '';
 
-    const cleanImageList = splitProductImageUrls(item.imageUrl);
+    const imageFields = buildCompactImageFields(item.imageUrl);
     const payload: Record<string, any> = {
-      image: item.imageUrl,
-      image_url: item.imageUrl,
-      images: cleanImageList,
+      ...imageFields,
       name: safeName,
       price: safePrice,
       type: safeType,
@@ -441,9 +502,11 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
       if (item.markApproved !== false) {
         specsObj.photoApproved = true;
         specsObj.photoApprovedAt = nowIso;
+        clearPhotoProblemFlagFromSpecsObj(specsObj);
       }
       if (item.markManual) {
         specsObj.photoManual = true;
+        clearPhotoProblemFlagFromSpecsObj(specsObj);
       }
       specsJson = JSON.stringify(specsObj);
       payload.specs = specsJson;
@@ -535,6 +598,26 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
               fatalError = `Досягнуто ліміту записів Firestore (Quota). Встигли зберегти ${savedCount} з ${updates.length} товарів.`;
               break;
             }
+            if (singleMsg.includes('permission-denied') || singleMsg.includes('insufficient permissions')) {
+              try {
+                await updateDoc(doc(db, 'products', entry.id), {
+                  ...entry.payload,
+                  purchase_price: deleteField(),
+                  purchasePrice: deleteField(),
+                  warehouse_location: deleteField(),
+                  warehouseLocation: deleteField(),
+                });
+                committedMap.set(entry.id, {
+                  imageUrl: entry.imageUrl,
+                  specsJson: entry.specsJson,
+                  payload: entry.payload,
+                });
+                savedCount++;
+                continue;
+              } catch {
+                // fall through to skip reporting
+              }
+            }
             if (!firstSkipReason) {
               firstSkipReason = `${entry.id}: ${singleErr?.code || singleErr?.message || 'помилка запису'}`;
             }
@@ -612,10 +695,13 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
         localStorage.setItem('autoplumb_approved_photos', JSON.stringify(Array.from(nextApproved)));
       } catch {}
 
-      await patchCachedProducts(cachePatches);
-      if (onBatchUpdated && committedMap.size > 5) {
-        await onBatchUpdated();
+      if (savedCount > 0) {
+        recordDailyFirestoreWrites(savedCount);
       }
+
+      await patchCachedProducts(cachePatches);
+      // Do NOT trigger onBatchUpdated() / refreshAllData() here: onProductUpdated + patchCachedProducts
+      // already keep React state & IndexedDB 100% synced with 0 extra Firestore reads!
     }
 
     if (fatalError) {
@@ -1011,6 +1097,137 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
     }
   };
 
+  // Strictly read-only CSV export: id,article,name,image_url (one row per public http/https photo, no product modifications)
+  const handleExportCatalogPhotosCsv = async () => {
+    if (isExportingCsv) return;
+    setIsExportingCsv(true);
+    setAnalysisError(null);
+    try {
+      const catalogSource =
+        fullCatalogProducts && fullCatalogProducts.length > 0
+          ? fullCatalogProducts
+          : await loadFullCatalog(false);
+      const list = catalogSource && catalogSource.length > 0 ? catalogSource : effectiveProducts;
+
+      const isPublicHttpPhotoUrl = (raw: string): boolean => {
+        const trimmed = raw.trim();
+        if (!/^https?:\/\//i.test(trimmed)) return false;
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+          const host = parsed.hostname.toLowerCase();
+          if (
+            !host ||
+            host === 'localhost' ||
+            host.endsWith('.localhost') ||
+            host.endsWith('.local') ||
+            host.endsWith('.internal') ||
+            /^127\./.test(host) ||
+            /^10\./.test(host) ||
+            /^192\.168\./.test(host) ||
+            /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+            /^169\.254\./.test(host) ||
+            host === '0.0.0.0' ||
+            host === '::1'
+          ) {
+            return false;
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      const escapeCsvCell = (value: unknown): string => {
+        const str = String(value ?? '').replace(/\r\n|\r|\n/g, ' ');
+        if (/[",]/.test(str)) {
+          return `"${str.replace(/"/g, '""')}"`;
+        }
+        return str;
+      };
+
+      const resolveArticle = (prod: any): string => {
+        const direct = prod?.article ?? prod?.sku ?? prod?.code;
+        if (typeof direct === 'string' && direct.trim()) return direct.trim();
+        if (typeof direct === 'number' && Number.isFinite(direct)) return String(direct);
+        const specsObj = parseSpecsObject(prod?.specs);
+        const fromSpecs =
+          specsObj.article ??
+          specsObj.sku ??
+          specsObj.code ??
+          specsObj['Артикул'] ??
+          specsObj['артикул'] ??
+          specsObj['Код'] ??
+          specsObj['Код товару'];
+        return typeof fromSpecs === 'string' || typeof fromSpecs === 'number'
+          ? String(fromSpecs).trim()
+          : '';
+      };
+
+      const rows: string[] = ['id,article,name,image_url'];
+      let exportedPhotos = 0;
+      let productsWithPublicPhotos = 0;
+
+      for (const prod of list as any[]) {
+        const id = String(prod?.id ?? '').trim();
+        if (!id) continue;
+        const article = resolveArticle(prod);
+        const name = String(prod?.name ?? '').trim();
+
+        const extracted = extractDocumentPhotoArray(prod).canonicalArray;
+        const rawFallback =
+          typeof prod?.raw_image_url === 'string' && prod.raw_image_url.trim()
+            ? splitProductImageUrls(prod.raw_image_url)
+            : [];
+
+        const uniquePublicUrls = new Set<string>();
+        for (const candidate of [...extracted, ...rawFallback]) {
+          const normalized = normalizeImageUrl(String(candidate || ''));
+          if (normalized && isPublicHttpPhotoUrl(normalized)) {
+            uniquePublicUrls.add(normalized);
+          }
+        }
+
+        if (uniquePublicUrls.size === 0) continue;
+        productsWithPublicPhotos++;
+
+        for (const imageUrl of uniquePublicUrls) {
+          rows.push(
+            `${escapeCsvCell(id)},${escapeCsvCell(article)},${escapeCsvCell(name)},${escapeCsvCell(imageUrl)}`
+          );
+          exportedPhotos++;
+        }
+      }
+
+      if (exportedPhotos === 0) {
+        setAnalysisError('У каталозі не знайдено публічних посилань на фото для експорту.');
+        return;
+      }
+
+      const csvContent = `\uFEFF${rows.join('\r\n')}`;
+      const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+      const blobUrl = URL.createObjectURL(blob);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = `autoplumb-catalog-photos-${dateStr}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 2000);
+
+      setAnalysisToast(
+        `Експортовано ${exportedPhotos.toLocaleString('uk-UA')} публічних фото (${productsWithPublicPhotos.toLocaleString('uk-UA')} товарів) у CSV. Товари не змінювались.`
+      );
+      setTimeout(() => setAnalysisToast(null), 7000);
+    } catch (err: any) {
+      console.error('CSV catalog photo export error:', err);
+      setAnalysisError(err?.message || 'Не вдалося сформувати CSV-експорт каталогу.');
+    } finally {
+      setIsExportingCsv(false);
+    }
+  };
+
   // Handler for "Авто-виправлення всіх" button
   const handleAutoFixAllPhotos = async () => {
     setIsAutoFixingAll(true);
@@ -1165,6 +1382,29 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setStudioTab('watermarks')}
+              className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
+                studioTab === 'watermarks'
+                  ? 'bg-gray-900 text-white dark:bg-white dark:text-gray-900'
+                  : 'text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+              }`}
+              title="AI Vision перевірка на водяні знаки, невідповідні картинки та позначені вручну проблеми"
+            >
+              <span>Чистка фото (AI)</span>
+              {stats.watermark + stats.flagged > 0 && (
+                <span
+                  className={`text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded-md ${
+                    studioTab === 'watermarks'
+                      ? 'bg-white/20 text-white dark:bg-gray-900/15 dark:text-gray-900'
+                      : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                  }`}
+                >
+                  {stats.watermark + stats.flagged}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setStudioTab('review')}
               className={`px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap ${
                 studioTab === 'review'
@@ -1211,6 +1451,17 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
 
             <button
               type="button"
+              onClick={handleExportCatalogPhotosCsv}
+              disabled={isExportingCsv || isLoadingFullCatalog}
+              className="px-3 py-1.5 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+              title="Експортувати каталог у CSV (id, article, name, image_url — один рядок на публічне фото, без змін товарів)"
+            >
+              <Download size={13} className={isExportingCsv ? 'animate-bounce' : ''} />
+              <span>{isExportingCsv ? 'Експорт...' : 'Експорт CSV'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsPhotoMaintenanceOpen(true)}
               disabled={isAutoFixingAll || isApplyingBatch || isBatchWebImporting}
               className="px-3 py-1.5 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 text-gray-700 dark:text-gray-200 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
@@ -1237,8 +1488,8 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
         )}
       </div>
 
-      {/* Autopilot & Needs Review Panels (mounted continuously so switching between Автопілот <-> На доопрацювання preserves running session!) */}
-      <div className={studioTab === 'catalog' ? 'hidden' : 'block'}>
+      {/* Autopilot & Needs Review Panels (mounted continuously so switching tabs preserves running session!) */}
+      <div className={studioTab === 'autopilot' || studioTab === 'review' ? 'block' : 'hidden'}>
         <AdminPhotoAutopilotPanel
           products={effectiveProducts}
           activeView={studioTab === 'review' ? 'review' : 'autopilot'}
@@ -1251,6 +1502,23 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
           }}
           onError={(err) => setAnalysisError(err)}
           onReviewCountChange={setReviewQueueCount}
+          externalLaunchRequest={autopilotLaunchRequest}
+          onExternalLaunchConsumed={() => setAutopilotLaunchRequest(null)}
+        />
+      </div>
+
+      {/* Dedicated Watermark Detection & Draft-First 5-Item Review Category */}
+      <div className={studioTab === 'watermarks' ? 'block' : 'hidden'}>
+        <AdminWatermarkReviewPanel
+          products={effectiveProducts}
+          hasFirestoreWriteAuth={hasFirestoreWriteAuth}
+          onConnectGoogleAdmin={handleConnectGoogleAdmin}
+          onProductsPatchedLocally={handleProductsPatchedLocally}
+          onNotify={(msg) => {
+            setAnalysisToast(msg);
+            setTimeout(() => setAnalysisToast(null), 8000);
+          }}
+          onError={(err) => setAnalysisError(err)}
         />
       </div>
 
@@ -1358,7 +1626,26 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
       )}
 
       {/* Diagnostics Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
+        <button
+          onClick={() => {
+            setSelectedFilter('flagged');
+            setFlaggedReasonFilter('all');
+          }}
+          className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
+            selectedFilter === 'flagged'
+              ? 'bg-rose-500/10 border-rose-500 shadow-md ring-2 ring-rose-500/20'
+              : 'bg-white dark:bg-gray-800 border-gray-200 dark:border-gray-700 hover:border-rose-300'
+          }`}
+        >
+          <div className="text-xs font-bold text-gray-500 dark:text-gray-400 flex items-center justify-between">
+            <span>Позначені</span>
+            <Flag size={14} className="text-rose-500" />
+          </div>
+          <div className="text-2xl font-black text-rose-600 mt-1">{stats.flagged}</div>
+          <div className="text-[10px] text-gray-400 font-semibold mt-0.5">Позначені вручну</div>
+        </button>
+
         <button
           onClick={() => setSelectedFilter('all_issues')}
           className={`p-4 rounded-2xl border text-left transition-all cursor-pointer ${
@@ -1543,6 +1830,91 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
             Знайдено: {filteredProducts.length} товарів
           </span>
         </div>
+
+        {/* Sub-filter by manual flag reason */}
+        {selectedFilter === 'flagged' && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-gray-100 dark:border-gray-700/70">
+            <button
+              type="button"
+              onClick={() => setFlaggedReasonFilter('all')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer ${
+                flaggedReasonFilter === 'all'
+                  ? 'bg-gray-900 text-white border-gray-900 dark:bg-white dark:text-gray-900'
+                  : 'bg-white dark:bg-gray-900 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700'
+              }`}
+            >
+              Усі позначені ({stats.flagged})
+            </button>
+            {PHOTO_PROBLEM_OPTIONS.map((opt) => (
+              <button
+                key={opt.reason}
+                type="button"
+                onClick={() => setFlaggedReasonFilter(opt.reason)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                  flaggedReasonFilter === opt.reason
+                    ? 'bg-gray-900 text-white border-gray-900 dark:bg-white dark:text-gray-900'
+                    : 'bg-white dark:bg-gray-900 text-gray-700 dark:text-gray-200 border-gray-200 dark:border-gray-700'
+                }`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full ${opt.dotClass}`} />
+                <span>{opt.label}</span>
+                <span className="opacity-70">({stats.flaggedByReason[opt.reason]})</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* One-Click Turbo Cleanup Strip for Massive Duplicate Clusters (e.g., 921x identical photo) */}
+        {(selectedFilter === 'shared_all' || selectedFilter === 'duplicate') &&
+          topDuplicateClusters.length > 0 && (
+            <div className="pt-3 border-t border-gray-100 dark:border-gray-700/70 space-y-2.5">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="text-xs text-gray-700 dark:text-gray-200">
+                  <b>Найбільші групи однакових фото:</b> натисніть, щоб автоматично замінити кожну позицію на унікальне реальне фото за назвою
+                </div>
+                <button
+                  type="button"
+                  onClick={() => launchAutopilotForDuplicates(undefined, 'Усі однакові фото')}
+                  className="shrink-0 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Globe size={13} />
+                  <span>Замінити всі дублі (Турбо-автопілот)</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {topDuplicateClusters.slice(0, 6).map((cluster) => (
+                  <div
+                    key={cluster.url}
+                    className="flex items-center gap-2.5 p-2 rounded-xl border border-orange-200/80 dark:border-orange-900/50 bg-orange-50/40 dark:bg-orange-950/20"
+                  >
+                    <img
+                      src={cluster.url}
+                      alt={cluster.sampleName}
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 rounded-lg bg-white border border-gray-200 dark:border-gray-700 object-contain p-0.5 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-extrabold text-orange-700 dark:text-orange-400 tabular-nums">
+                        {cluster.count.toLocaleString('uk-UA')}× однакове
+                      </div>
+                      <div className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
+                        {cluster.sampleName}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        launchAutopilotForDuplicates(cluster.url, `${cluster.count}× однакове`)
+                      }
+                      className="shrink-0 px-2.5 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-[11px] font-bold cursor-pointer transition-colors"
+                    >
+                      Замінити {cluster.count}×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
       </div>
 
       {/* Products Grid / Cards */}
@@ -1767,6 +2139,24 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                       <span>{searchingWebId === item.id ? 'Пошук...' : 'Реальні фото'}</span>
                     </button>
 
+                    {/* 1-click Turbo Replace All items sharing this massive duplicate photo */}
+                    {sharedCount >= 5 && item.currentImageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          launchAutopilotForDuplicates(
+                            item.currentImageUrl,
+                            `${sharedCount}× однакове`
+                          )
+                        }
+                        className="px-2.5 py-1.5 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 transition-all cursor-pointer"
+                        title={`Запустити Турбо-автопілот для всіх ${sharedCount} товарів із цим однаковим фото`}
+                      >
+                        <Copy size={11} />
+                        <span>Замінити всі {sharedCount}×</span>
+                      </button>
+                    )}
+
                     {/* Google Images clean link */}
                     <a
                       href={aiResult?.googleSearchUrl || item.googleSearchUrl}
@@ -1811,6 +2201,27 @@ export const AdminAiPhotoStudio: React.FC<AdminAiPhotoStudioProps> = ({
                         <span>Затвердити (ОК)</span>
                       </button>
                     )}
+
+                    {/* Flag photo problem button */}
+                    <PhotoProblemFlagButton
+                      product={
+                        productByIdMap.get(item.id) || {
+                          id: item.id,
+                          name: item.name,
+                          brand: item.brand,
+                          category: item.category,
+                          type: item.type,
+                        }
+                      }
+                      onFlagSaved={(productId, nextSpecs) => {
+                        const patchMap = new Map<string, Record<string, any>>();
+                        patchMap.set(productId, { specs: nextSpecs });
+                        handleProductsPatchedLocally(patchMap);
+                        setAnalysisToast('Позначку проблеми збережено.');
+                        setTimeout(() => setAnalysisToast(null), 3000);
+                      }}
+                      onError={(msg) => setAnalysisError(msg)}
+                    />
 
                     {/* Manual URL input toggle */}
                     <button

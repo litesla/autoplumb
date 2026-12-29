@@ -20,8 +20,11 @@ const ShopContext = createContext<ShopContextType | undefined>(undefined);
 
 export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [mode, setMode] = useState<ShopMode>(() => {
-    const saved = localStorage.getItem('shopMode');
-    return (saved as ShopMode) || 'auto';
+    try {
+      const saved = window.localStorage.getItem('shopMode');
+      if (saved === 'auto' || saved === 'plumbing') return saved;
+    } catch {}
+    return 'auto';
   });
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
@@ -29,7 +32,9 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [selectedBrands, setSelectedBrands] = useState<string[]>([]);
 
   useEffect(() => {
-    localStorage.setItem('shopMode', mode);
+    try {
+      window.localStorage.setItem('shopMode', mode);
+    } catch {}
   }, [mode]);
 
   const resetFilters = () => {

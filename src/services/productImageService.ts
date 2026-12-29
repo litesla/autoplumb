@@ -2,6 +2,9 @@
 // Ensures photos accurately match Ukrainian product names & categories ("фото точно по назві").
 // Eliminates off-topic vehicle exterior photos, broken links, repetitive duplicate clones, and mismatched generic stock photos.
 
+// Neutral store placeholder used when an exact verified photo (matching article + model) is not yet available
+export const PHOTO_SOON_PLACEHOLDER = '/images/photo-soon.svg';
+
 // Patterns that identify full-car exterior/interior photos, magazines, reviews instead of isolated spare parts
 export const WHOLE_VEHICLE_PATTERNS = [
   'gomotors.net',
@@ -80,12 +83,9 @@ export const LEGACY_EXTERNAL_STOCK_DOMAINS = [
   'ssl-images-amazon.com',
   'ebayimg.com',
   'alicdn.com',
-  'rozetka.com.ua',
-  'prom.ua',
   'olx.ua',
   'glotr.uz',
   'water-mix.com.ua',
-  'cdn.27.ua',
   'flash-led.com.ua',
   'expert-toolstore.com',
   'batteriesontheweb.co.uk',
@@ -732,6 +732,11 @@ export function isWatermarkedOrBadPhoto(url: string, productName: string = ''): 
   const cleanUrl = url.trim().toLowerCase();
   const nameLower = productName.toLowerCase();
 
+  // Always allow our neutral "Фото скоро" store placeholder
+  if (cleanUrl === PHOTO_SOON_PLACEHOLDER || cleanUrl.endsWith('/images/photo-soon.svg')) {
+    return false;
+  }
+
   // Basic sanity check: valid URL string
   if (cleanUrl.length < 8) return true;
 
@@ -785,7 +790,9 @@ export function isWatermarkedOrBadPhoto(url: string, productName: string = ''): 
     nameLower.includes('знімач') ||
     nameLower.includes('зварюв') ||
     nameLower.includes('різак') ||
-    (nameLower.includes('ключ') && !nameLower.includes('замок') && !nameLower.includes('запалюван'))
+    (/(?:^|[^а-яіїєґa-z])ключ(?:[аіуоєм]|ей|ів|и)?(?=$|[^а-яіїєґa-z])/i.test(nameLower) &&
+      !nameLower.includes('замок') &&
+      !nameLower.includes('запалюван'))
   ) {
     if (cleanUrl.includes('spray_gun') || cleanUrl.includes('oil_filter') || cleanUrl.includes('wheel_bearing')) {
       return true;
@@ -880,7 +887,13 @@ export function isWatermarkedOrBadPhoto(url: string, productName: string = ''): 
     }
   }
   if ((nameLower.includes('пильовик') || nameLower.includes('пыльник')) && !nameLower.includes('супорт у зборі')) {
-    if (!cleanUrl.includes('dust_boot') && !cleanUrl.includes('bushings') && !cleanUrl.includes('firebasestorage')) return true;
+    if (
+      cleanUrl.startsWith('/images/') &&
+      !cleanUrl.includes('dust_boot') &&
+      !cleanUrl.includes('bushings')
+    ) {
+      return true;
+    }
   }
   if (nameLower.includes('підшипник') || nameLower.includes('маточин') || nameLower.includes('ступиц')) {
     if (cleanUrl.includes('ball_joint')) return true;
@@ -963,11 +976,17 @@ export function getCandidateCuratedList(
     text.includes('мітчик') ||
     text.includes('зварювальн') ||
     text.includes('різак') ||
-    text.includes('домкрат') ||
+    (text.includes('домкрат') &&
+      !text.includes('опора') &&
+      !text.includes('піддомкрат') &&
+      !text.includes('поріг') &&
+      !text.includes('гніздо')) ||
     text.includes('інструмент') ||
     text.includes('викрутк') ||
     text.includes('плоскогубц') ||
-    (text.includes('ключ') && !text.includes('замок') && !text.includes('запалюван'))
+    (/(?:^|[^а-яіїєґa-z])ключ(?:[аіуоєм]|ей|ів|и)?(?=$|[^а-яіїєґa-z])/i.test(text) &&
+      !text.includes('замок') &&
+      !text.includes('запалюван'))
   ) {
     return ACCURATE_PART_PHOTOS.tools;
   }
@@ -1554,6 +1573,11 @@ export function getSanitizedProductImage(product: {
     return getCuratedFallback(product.name || '', product.type || 'auto', product.category || '', product.id || '');
   }
 
+  // Preserve our neutral "Фото скоро" placeholder verbatim
+  if (firstUrl === PHOTO_SOON_PLACEHOLDER || firstUrl.endsWith('/images/photo-soon.svg')) {
+    return PHOTO_SOON_PLACEHOLDER;
+  }
+
   // Auto-upgrade outdated generic local studio photos when a more accurate subcategory photo now exists
   if (firstUrl.startsWith('/images/') && !isSpecsPhotoManual(product.specs)) {
     const expectedCandidates = getCandidateCuratedList(
@@ -1594,6 +1618,13 @@ export function getSanitizedProductGallery(product: {
   const seen = new Set<string>();
   const validList: string[] = [];
   for (const url of rawList) {
+    if (url === PHOTO_SOON_PLACEHOLDER || url.endsWith('/images/photo-soon.svg')) {
+      if (!seen.has(PHOTO_SOON_PLACEHOLDER)) {
+        seen.add(PHOTO_SOON_PLACEHOLDER);
+        validList.push(PHOTO_SOON_PLACEHOLDER);
+      }
+      continue;
+    }
     if (isWatermarkedOrBadPhoto(url, product.name || '')) continue;
     if (
       !isManual &&

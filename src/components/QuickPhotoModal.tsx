@@ -28,6 +28,8 @@ import {
   formatDeduplicatedImageString,
   classifyImageSource,
 } from '../services/photoStorageService';
+import { PhotoProblemFlagButton } from './PhotoProblemFlagButton';
+import { clearPhotoProblemFlagFromSpecsObj } from '../services/photoProblemFlagService';
 
 interface QuickPhotoModalProps {
   product: Product | null;
@@ -301,6 +303,7 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({ product, onClo
         specsObj.photoApproved = true;
         specsObj.photoManual = true;
         specsObj.photoApprovedAt = new Date().toISOString();
+        clearPhotoProblemFlagFromSpecsObj(specsObj);
       }
       const nextSpecs = JSON.stringify(specsObj);
       const numPrice = Number(product.price);
@@ -486,9 +489,19 @@ export const QuickPhotoModal: React.FC<QuickPhotoModalProps> = ({ product, onClo
                 )}
               </div>
               <p className="text-xs font-bold text-gray-900 dark:text-white line-clamp-1">{product.name}</p>
-              <div className="flex items-center gap-2 text-[11px] text-gray-500 dark:text-zinc-400 font-semibold">
-                <span>{product.price} грн</span>
-                {uploadNotice && <span className="text-emerald-600 truncate">• {uploadNotice}</span>}
+              <div className="flex items-center justify-between gap-2 flex-wrap pt-0.5">
+                <div className="flex items-center gap-2 text-[11px] text-gray-500 dark:text-zinc-400 font-semibold">
+                  <span>{product.price} грн</span>
+                  {uploadNotice && <span className="text-emerald-600 truncate">• {uploadNotice}</span>}
+                </div>
+                <PhotoProblemFlagButton
+                  product={product}
+                  compact
+                  onFlagSaved={(_, nextSpecs) => {
+                    onSuccess({ ...product, specs: nextSpecs });
+                  }}
+                  onError={(msg) => setErrorMessage(msg)}
+                />
               </div>
             </div>
           </div>
